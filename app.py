@@ -1,5 +1,6 @@
 import re
 import time
+from datetime import datetime
 from io import BytesIO
 
 import google.generativeai as genai
@@ -135,14 +136,14 @@ def extrair_contexto_ilustracoes(texto: str) -> str:
     selecionados = []
     for idx, p in enumerate(paragrafos):
         if padrao_ilust.search(p):
-            inicio = max(0, idx - 1)
-            fim = min(len(paragrafos), idx + 4)
+            inicio = max(0, idx - 2)
+            fim = min(len(paragrafos), idx + 5)
             bloco = "\n".join(paragrafos[inicio:fim])
             if bloco not in selecionados:
                 selecionados.append(bloco)
 
     resumo_ilust = "\n\n---\n".join(selecionados)
-    return resumo_ilust[:30000]
+    return resumo_ilust[:45000]
 
 
 def preparar_blocos_texto(texto: str) -> dict:
@@ -158,14 +159,14 @@ def preparar_blocos_texto(texto: str) -> dict:
     )
 
     if idx_ref != -1:
-        bloco_referencias = texto[idx_ref : idx_ref + 20000]
+        bloco_referencias = texto[idx_ref : idx_ref + 25000]
         corpo_completo = texto[:idx_ref][:65000]
         bloco_gramatica_cruzamento = (
             f"--- CORPO COMPLETO DO ARTIGO (ATÉ AS REFERÊNCIAS) ---\n{corpo_completo}\n\n"
             f"--- LISTA COMPLETA DE REFERÊNCIAS ---\n{bloco_referencias}"
         )
     else:
-        bloco_referencias = texto[-18000:] if len(texto) > 18000 else texto
+        bloco_referencias = texto[-22000:] if len(texto) > 22000 else texto
         corpo_completo = texto[:65000]
         bloco_gramatica_cruzamento = (
             f"--- TEXTO DO ARTIGO ---\n{corpo_completo}\n\n"
@@ -308,8 +309,8 @@ if artigo_file:
         if st.button("Executar Análise de Forma"):
             with st.spinner("Conferindo normas, tipologia e ilustrações..."):
                 prompt = (
-                    "Aja como Editor de Layout da Revista Encontros Bibli. Dirija-se à equipe editorial de forma objetiva e direta. "
-                    "Analise conforme o Tutorial 10/04/2025:\n\n"
+                    "Aja como Editor de Layout da Revista Encontros Bibli. Dirija-se à equipe editorial de forma objetiva e direta, "
+                    "sem usar nomes pessoais fictícios ou inventados. Analise conforme o Tutorial 10/04/2025:\n\n"
                     "1. TIPOLOGIA (Cabeçalho 1ª pág / início): Verificar se consta explicitamente Artigo original, Artigo de dados, Ensaio ou Estudo de casos (traduzido se EN/ES).\n"
                     "2. FORMATO CORPO: Lembrar requisitos de texto justificado, recuo 1,25cm e espaçamento 1,5 (informando o que não é visível em texto puro).\n"
                     "3. ILUSTRAÇÕES (Tabelas, Quadros e Figuras): Analise o bloco de ocorrências extraídas do artigo inteiro. Verifique cada Figura, Tabela ou Quadro encontrado: se foi chamado no texto antes de aparecer, se tem Título ACIMA e Fonte ABAIXO.\n"
@@ -331,8 +332,8 @@ if artigo_file:
         if st.button("Executar Revisão e Cruzamento"):
             with st.spinner("Analisando gramática e cruzando referências..."):
                 prompt = (
-                    "Aja como revisor acadêmico da Encontros Bibli. Dirija-se à equipe editorial e aos autores de forma objetiva. "
-                    "Analise NBR 10520 e Gramática no idioma do manuscrito:\n"
+                    "Aja como revisor acadêmico da Encontros Bibli. Dirija-se à equipe editorial e aos autores de forma objetiva, "
+                    "sem usar nomes pessoais fictícios ou inventados. Analise NBR 10520 e Gramática no idioma do manuscrito:\n"
                     "1. CITAÇÕES LONGAS E CURTAS: Citações com mais de 3 linhas exigem recuo 4cm, Arial 10, sem aspas; 'et al.' em itálico. Se não houver citações longas no texto fornecido, declare isso explicitamente sem inventar problemas.\n"
                     "2. CRUZAMENTO CRÍTICO (TEXTO x REFERÊNCIAS): Leia TODO o corpo do texto enviado (incluindo citações narrativas como 'Autor y Autor (Ano)' e entre parênteses '(Autor, Ano)') e compare com a lista completa de referências:\n"
                     "   - Liste autores citados no corpo do texto que estão AUSENTES nas referências.\n"
@@ -351,11 +352,15 @@ if artigo_file:
     with tab3:
         st.subheader("Auditoria de Referências (NBR 6023 e Credibilidade)")
         if st.button("Auditar Referências"):
+            data_hoje = datetime.now().strftime("%d/%m/%Y")
             with st.spinner("Auditando referências item a item..."):
                 prompt = (
-                    "Aja como Bibliotecário da UFSC em atuação na Encontros Bibli. "
+                    "Aja como Bibliotecário da UFSC em atuação na Encontros Bibli, sem usar nomes pessoais fictícios ou inventados. "
+                    f"DATA DE REFERÊNCIA ATUAL: {data_hoje}. Qualquer data de publicação ou acesso igual ou anterior a {data_hoje} NÃO é data futura.\n\n"
                     "PROIBIÇÃO ABSOLUTA DE MODIFICAÇÃO: NÃO reescreva, NÃO corrija, NÃO numere, NÃO reordene e NÃO altere o texto original das referências. "
                     "Sua função é APENAS auditar e apontar conformidades, inconformidades normativas (NBR 6023 e regras da revista) e indícios de inconsistência ou possível invenção/alucinação.\n\n"
+                    "REGRA DE DATAS E CRONOLOGIA: Uma obra só pode ser acessada após ou no momento de sua publicação (ou publicação antecipada/ahead of print/online first). "
+                    "Apenas sinalize inconsistência cronológica se houver data posterior a " + data_hoje + " ou se a data de acesso for anterior à data de publicação sem explicação plausível.\n\n"
                     "Para CADA referência da lista, avalie de forma objetiva:\n"
                     "1. Título da obra / periódico: se a estrutura e o título fazem sentido e indicam publicação em veículo real.\n"
                     "2. DOI: se o formato de DOI/URL é válido e coerente com os dados da referência (lembrando que a verificação de link ativo/HTTP ao vivo exige consulta externa e não é feita diretamente pelo modelo).\n"
@@ -363,7 +368,7 @@ if artigo_file:
                     "4. Local / veículo de publicação: se revista, editora, cidade ou base informada condiz com a obra.\n"
                     "5. Livro / capítulo de livro: se houver livro ou capítulo, verifique coerência da obra maior, autoria/organização, paginação e publicação.\n"
                     "6. Legislação / leis: se houver lei, decreto ou norma jurídica, avalie a consistência da identificação e se há indício de inconsistência ou possível invenção.\n"
-                    "7. Status de credibilidade: classifique como [Consistência aparente], [Inconsistência / indício suspeito] ou [Não confirmável sem consulta externa], sem afirmar categoricamente que é invenção de IA apenas por não reconhecer a obra.\n\n"
+                    "7. Status de credibilidade: classifique como [Consistência aparente], [Inconsistência / indício suspeito] ou [Não confirmável sem consulta externa], sem afirmar categoricamente que é invenção de IA apenas por não reconhecer a obra ou por datas válidas até " + data_hoje + ".\n\n"
                     "Ao final, apresente um RESUMO GERAL com a contagem de itens por status e os principais alertas encontrados.\n"
                     f"\nReferências:\n{blocos['referencias']}"
                 )
