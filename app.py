@@ -143,7 +143,6 @@ def localizar_fim_referencias(texto_a_partir_ref: str) -> int:
         r"^\s*(?:#+\s*)?(?:\d+[\.\s]+)?(?:notas(?:\s+de\s+fim)?|ap[êe]ndice|anexo|gloss[áa]rio|agradecimentos)\s*$",
         re.IGNORECASE | re.MULTILINE,
     )
-    # Ignora a própria primeira linha ("Referências...")
     linhas_break = texto_a_partir_ref.find("\n")
     inicio_busca = linhas_break + 1 if linhas_break != -1 else 0
     match = padrao_proxima_secao.search(texto_a_partir_ref, pos=inicio_busca)
@@ -451,6 +450,54 @@ def gerar_docx(conteudo: str, titulo: str) -> BytesIO:
     return buf
 
 
+def _pontuacao_versao_modelo(nome_modelo: str) -> tuple:
+    """Pontua modelos de texto para priorizar versões mais recentes e estáveis/Flash."""
+    nome = nome_modelo.lower().replace("models/", "")
+    if any(
+        banido in nome
+        for banido in ("embedding", "imagen", "veo", "lyria", "audio", "live", "tts", "image")
+    ):
+        return (-1, -1.0, 0, nome)
+
+    match_ver = re.search(r"gemini-(\d+(?:\.\d+)?)", nome)
+    versao_num = float(match_ver.group(1)) if match_ver else 0.0
+
+    eh_flash = 1 if "flash" in nome else 0
+    eh_lite = 1 if "lite" in nome else 0
+    nao_preview = 1 if "preview" not in nome and "exp" not in nome else 0
+
+    return (versao_num, eh_flash, nao_preview, -eh_lite, nome)
+
+
+def obter_modelo_mais_atualizado(api_key: str) -> str:
+    """Consulta a API e retorna automaticamente o modelo de texto mais recente disponível."""
+    cache_key = f"modelo_auto_{hash(api_key)}"
+    if cache_key in st.session_state:
+        return st.session_state[cache_key]
+
+    genai.configure(api_key=api_key)
+    try:
+        modelos = [
+            m.name
+            for m in genai.list_models()
+            if "generateContent" in m.supported_generation_methods
+        ]
+        candidatos_validos = [
+            m for m in modelos if _pontuacao_versao_modelo(m)[0] > 0
+        ]
+        if candidatos_validos:
+            melhor = max(candidatos_validos, key=_pontuacao_versao_modelo)
+            st.session_state[cache_key] = melhor
+            return melhor
+        if modelos:
+            st.session_state[cache_key] = modelos[0]
+            return modelos[0]
+    except Exception:
+        pass
+
+    return "models/gemini-3.8-flash"
+
+
 def tempo_restante_cooldown() -> int:
     """Retorna quantos segundos ainda faltam para liberar uma nova requisição à API."""
     ultimo = st.session_state.get("ultimo_uso_api", 0.0)
@@ -458,12 +505,17 @@ def tempo_restante_cooldown() -> int:
     return max(0, restante)
 
 
-def realizar_analise(prompt: str, api_key: str, modelo_nome: str) -> str:
-    """Executa uma única chamada direta ao modelo escolhido."""
+def realizar_analise(prompt: str, api_key: str, modelo_selecionado: str) -> str:
+    """Executa a análise usando o modelo mais atualizado automaticamente ou o escolhido."""
+    modelo_efetivo = (
+        obter_modelo_mais_atualizado(api_key)
+        if modelo_selecionado == "Automático (mais atual)"
+        else modelo_selecionado
+    )
     st.session_state["ultimo_uso_api"] = time.time()
     genai.configure(api_key=api_key)
     try:
-        model = genai.GenerativeModel(modelo_nome)
+        model = genai.GenerativeModel(modelo_efetivo)
         response = model.generate_content(prompt)
         st.session_state["ultimo_uso_api"] = time.time()
         return response.text or "⚠️ O modelo retornou uma resposta vazia."
@@ -472,10 +524,10 @@ def realizar_analise(prompt: str, api_key: str, modelo_nome: str) -> str:
         st.session_state["ultimo_uso_api"] = time.time()
         if "429" in erro_str or "ResourceExhausted" in erro_str:
             return (
-                f"⚠️ **ERRO_COTA (429)** no modelo `{modelo_nome}`: limite de requisições/tokens "
+                f"⚠️ **ERRO_COTA (429)** no modelo `{modelo_efetivo}`: limite de requisições/tokens "
                 f"ou cota gratuita atingido. Aguarde ~60s ou teste outro modelo na barra lateral."
             )
-        return f"❌ Erro na API ({modelo_nome}): {erro_str}"
+        return f"❌ Erro na API ({modelo_efetivo}): {erro_str}"
 
 
 # --- 5. INTERFACE ---
@@ -487,13 +539,17 @@ with st.sidebar:
     modelo_escolhido = st.selectbox(
         "🤖 Modelo Gemini:",
         options=[
+            "Automático (mais atual)",
+            "gemini-4-hydrogen",
+            "gemini-3.8-flash",
+            "gemini-3.5-flash-lite",
             "gemini-2.5-flash",
-            "gemini-2.0-flash",
-            "gemini-2.0-flash-lite",
-            "gemini-1.5-flash",
         ],
         index=0,
     )
+
+    if api_key and modelo_escolhido == "Automático (mais atual)":
+        st.caption(f"✨ Modelo automático: `{obter_modelo_mais_atualizado(api_key)}`")
 
     restante_sidebar = tempo_restante_cooldown()
     if restante_sidebar > 0:
