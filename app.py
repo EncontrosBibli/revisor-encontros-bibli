@@ -27,7 +27,35 @@ st.markdown(
     <style>
     .stApp { background-color: #f0f2f5; }
     [data-testid="stSidebar"] { background-color: #70298d; }
-    [data-testid="stSidebar"] * { color: white !important; }
+    [data-testid="stSidebar"] label,
+    [data-testid="stSidebar"] p,
+    [data-testid="stSidebar"] span,
+    [data-testid="stSidebar"] h1,
+    [data-testid="stSidebar"] h2,
+    [data-testid="stSidebar"] h3,
+    [data-testid="stSidebar"] .stMarkdown {
+        color: white !important;
+    }
+
+    /* Garante leitura nítida em inputs, selects e caixas de texto na sidebar */
+    [data-testid="stSidebar"] input,
+    [data-testid="stSidebar"] textarea,
+    [data-testid="stSidebar"] [data-baseweb="select"] > div,
+    [data-testid="stSidebar"] [data-baseweb="input"] > div {
+        background-color: #ffffff !important;
+        color: #222222 !important;
+    }
+    [data-testid="stSidebar"] [data-baseweb="select"] span,
+    [data-testid="stSidebar"] [data-baseweb="select"] input,
+    [data-testid="stSidebar"] [data-baseweb="select"] svg {
+        color: #222222 !important;
+        fill: #222222 !important;
+    }
+    [data-baseweb="popover"] li,
+    [role="option"] {
+        background-color: #ffffff !important;
+        color: #222222 !important;
+    }
 
     .main-header {
         background-color: #70298d;
@@ -210,6 +238,8 @@ def preparar_blocos_texto(texto: str) -> dict:
         "maquetacao": bloco_maquetacao,
         "gramatica": bloco_gramatica_cruzamento,
         "referencias": bloco_referencias,
+        "caracteres_maquetacao": len(bloco_maquetacao),
+        "caracteres_gramatica": len(bloco_gramatica_cruzamento),
         "caracteres_ref_exatos": caracteres_ref_exatos,
         "referencias_encontradas": idx_ref != -1,
         "referencias_truncadas": referencias_truncadas,
@@ -450,14 +480,14 @@ def gerar_docx(conteudo: str, titulo: str) -> BytesIO:
     return buf
 
 
-def _pontuacao_versao_modelo(nome_modelo: str) -> tuple:
-    """Pontua modelos de texto para priorizar versões mais recentes e estáveis/Flash."""
+def _chave_ordenacao_por_tamanho(nome_modelo: str, qtd_caracteres: int) -> tuple:
+    """Ordena modelos disponíveis de acordo com o tamanho do texto detectado."""
     nome = nome_modelo.lower().replace("models/", "")
     if any(
         banido in nome
         for banido in ("embedding", "imagen", "veo", "lyria", "audio", "live", "tts", "image")
     ):
-        return (-1, -1.0, 0, nome)
+        return (-1, 0, 0, 0, nome)
 
     match_ver = re.search(r"gemini-(\d+(?:\.\d+)?)", nome)
     versao_num = float(match_ver.group(1)) if match_ver else 0.0
@@ -466,36 +496,40 @@ def _pontuacao_versao_modelo(nome_modelo: str) -> tuple:
     eh_lite = 1 if "lite" in nome else 0
     nao_preview = 1 if "preview" not in nome and "exp" not in nome else 0
 
-    return (versao_num, eh_flash, nao_preview, -eh_lite, nome)
+    # Para textos grandes (> 25.000 chars), prioriza flash completo; para textos menores, prioriza lite/flash leve
+    preferencia_porte = eh_lite if qtd_caracteres <= 12000 else eh_flash
+
+    return (versao_num, nao_preview, eh_flash, preferencia_porte, nome)
 
 
-def obter_modelo_mais_atualizado(api_key: str) -> str:
-    """Consulta a API e retorna automaticamente o modelo de texto mais recente disponível."""
-    cache_key = f"modelo_auto_{hash(api_key)}"
-    if cache_key in st.session_state:
-        return st.session_state[cache_key]
+def listar_modelos_ordenados_por_caracteres(api_key: str, qtd_caracteres: int) -> list:
+    """Lista modelos compatíveis ordenados após a detecção da quantidade de caracteres."""
+    cache_key = f"lista_modelos_{hash(api_key)}"
+    if cache_key not in st.session_state:
+        genai.configure(api_key=api_key)
+        try:
+            modelos = [
+                m.name
+                for m in genai.list_models()
+                if "generateContent" in m.supported_generation_methods
+            ]
+            st.session_state[cache_key] = [
+                m for m in modelos if _chave_ordenacao_por_tamanho(m, 0)[0] > 0
+            ]
+        except Exception:
+            st.session_state[cache_key] = [
+                "models/gemini-2.5-flash-lite",
+                "models/gemini-2.5-flash",
+                "models/gemini-2.0-flash-lite",
+                "models/gemini-2.0-flash",
+            ]
 
-    genai.configure(api_key=api_key)
-    try:
-        modelos = [
-            m.name
-            for m in genai.list_models()
-            if "generateContent" in m.supported_generation_methods
-        ]
-        candidatos_validos = [
-            m for m in modelos if _pontuacao_versao_modelo(m)[0] > 0
-        ]
-        if candidatos_validos:
-            melhor = max(candidatos_validos, key=_pontuacao_versao_modelo)
-            st.session_state[cache_key] = melhor
-            return melhor
-        if modelos:
-            st.session_state[cache_key] = modelos[0]
-            return modelos[0]
-    except Exception:
-        pass
-
-    return "models/gemini-3.8-flash"
+    candidatos = list(st.session_state[cache_key])
+    candidatos.sort(
+        key=lambda m: _chave_ordenacao_por_tamanho(m, qtd_caracteres),
+        reverse=True,
+    )
+    return candidatos or ["models/gemini-2.5-flash"]
 
 
 def tempo_restante_cooldown() -> int:
@@ -505,29 +539,51 @@ def tempo_restante_cooldown() -> int:
     return max(0, restante)
 
 
-def realizar_analise(prompt: str, api_key: str, modelo_selecionado: str) -> str:
-    """Executa a análise usando o modelo mais atualizado automaticamente ou o escolhido."""
-    modelo_efetivo = (
-        obter_modelo_mais_atualizado(api_key)
-        if modelo_selecionado == "Automático (mais atual)"
-        else modelo_selecionado
-    )
+def realizar_analise(
+    prompt: str,
+    api_key: str,
+    modelo_selecionado: str,
+    qtd_caracteres: int,
+) -> str:
+    """Escolhe/ordena o modelo após a contagem de caracteres e faz fallback automático se necessário."""
     st.session_state["ultimo_uso_api"] = time.time()
     genai.configure(api_key=api_key)
-    try:
-        model = genai.GenerativeModel(modelo_efetivo)
-        response = model.generate_content(prompt)
-        st.session_state["ultimo_uso_api"] = time.time()
-        return response.text or "⚠️ O modelo retornou uma resposta vazia."
-    except Exception as e:
-        erro_str = str(e)
-        st.session_state["ultimo_uso_api"] = time.time()
-        if "429" in erro_str or "ResourceExhausted" in erro_str:
-            return (
-                f"⚠️ **ERRO_COTA (429)** no modelo `{modelo_efetivo}`: limite de requisições/tokens "
-                f"ou cota gratuita atingido. Aguarde ~60s ou teste outro modelo na barra lateral."
-            )
-        return f"❌ Erro na API ({modelo_efetivo}): {erro_str}"
+
+    modelos_ordenados = listar_modelos_ordenados_por_caracteres(api_key, qtd_caracteres)
+    if modelo_selecionado != "Automático (após contagem de caracteres)":
+        fila_modelos = [modelo_selecionado] + [
+            m for m in modelos_ordenados if m != modelo_selecionado
+        ]
+    else:
+        fila_modelos = modelos_ordenados
+
+    ultimo_erro = ""
+    for idx, modelo_atual in enumerate(fila_modelos):
+        try:
+            model = genai.GenerativeModel(modelo_atual)
+            response = model.generate_content(prompt)
+            st.session_state["ultimo_uso_api"] = time.time()
+            if response.text:
+                aviso_fallback = (
+                    f"\n\n> *Modelo utilizado após detecção de {qtd_caracteres:,} caracteres: `{modelo_atual}`.*"
+                    if idx > 0 or modelo_selecionado == "Automático (após contagem de caracteres)"
+                    else ""
+                )
+                return response.text + aviso_fallback
+        except Exception as e:
+            erro_str = str(e)
+            st.session_state["ultimo_uso_api"] = time.time()
+            ultimo_erro = f"({modelo_atual}): {erro_str}"
+            if "429" in erro_str or "ResourceExhausted" in erro_str or "not found" in erro_str.lower():
+                continue
+            return f"❌ Erro na API {ultimo_erro}"
+
+    if "429" in ultimo_erro or "ResourceExhausted" in ultimo_erro:
+        return (
+            f"⚠️ **ERRO_COTA (429):** Limite de requisições/tokens atingido nos modelos testados "
+            f"({qtd_caracteres:,} caracteres). Aguarde ~60s antes de tentar novamente."
+        )
+    return f"❌ Não foi possível concluir a análise. Último retorno: {ultimo_erro}"
 
 
 # --- 5. INTERFACE ---
@@ -539,17 +595,14 @@ with st.sidebar:
     modelo_escolhido = st.selectbox(
         "🤖 Modelo Gemini:",
         options=[
-            "Automático (mais atual)",
-            "gemini-4-hydrogen",
-            "gemini-3.8-flash",
-            "gemini-3.5-flash-lite",
+            "Automático (após contagem de caracteres)",
+            "gemini-2.5-flash-lite",
             "gemini-2.5-flash",
+            "gemini-2.0-flash-lite",
+            "gemini-2.0-flash",
         ],
         index=0,
     )
-
-    if api_key and modelo_escolhido == "Automático (mais atual)":
-        st.caption(f"✨ Modelo automático: `{obter_modelo_mais_atualizado(api_key)}`")
 
     restante_sidebar = tempo_restante_cooldown()
     if restante_sidebar > 0:
@@ -601,6 +654,7 @@ if artigo_file:
                 st.warning(f"⏳ Aguarde **{restante}s** antes de enviar nova requisição.")
                 st.stop()
             with st.spinner("Conferindo normas, tipologia e ilustrações..."):
+                qtd_chars = blocos["caracteres_maquetacao"]
                 prompt = (
                     "Aja como Editor de Layout da Revista Encontros Bibli (sem nomes pessoais inventados). "
                     "Analise conforme o Tutorial 10/04/2025:\n"
@@ -612,7 +666,7 @@ if artigo_file:
                     "Não invente ausência de elementos presentes no texto abaixo.\n"
                     f"\n{blocos['maquetacao']}"
                 )
-                res = realizar_analise(prompt, api_key, modelo_escolhido)
+                res = realizar_analise(prompt, api_key, modelo_escolhido, qtd_chars)
                 st.markdown(aplicar_marcacao_vermelha_markdown(res), unsafe_allow_html=True)
                 st.download_button(
                     "📥 Baixar Relatório",
@@ -628,6 +682,7 @@ if artigo_file:
                 st.warning(f"⏳ Aguarde **{restante}s** antes de enviar nova requisição.")
                 st.stop()
             with st.spinner("Analisando gramática e cruzando referências..."):
+                qtd_chars = blocos["caracteres_gramatica"]
                 prompt = (
                     "Aja como revisor acadêmico da Encontros Bibli (sem nomes pessoais inventados). "
                     "Analise NBR 10520 e Gramática no idioma do manuscrito:\n"
@@ -636,7 +691,7 @@ if artigo_file:
                     "3. GRAMÁTICA E ESTILO: aponte eventuais desvios no idioma do artigo.\n"
                     f"\n{blocos['gramatica']}"
                 )
-                res = realizar_analise(prompt, api_key, modelo_escolhido)
+                res = realizar_analise(prompt, api_key, modelo_escolhido, qtd_chars)
                 st.markdown(aplicar_marcacao_vermelha_markdown(res), unsafe_allow_html=True)
                 st.download_button(
                     "📥 Baixar Relatório",
@@ -646,8 +701,9 @@ if artigo_file:
 
     with tab3:
         st.subheader("Auditoria de Referências (Apenas Itens com Problemas)")
+        qtd_ref_chars = blocos["caracteres_ref_exatos"]
         st.info(
-            f"📏 Tamanho detectado na seção de Referências: **{blocos['caracteres_ref_exatos']:,}** caracteres "
+            f"📏 Tamanho detectado na seção de Referências: **{qtd_ref_chars:,}** caracteres "
             f"(lote integral sem redução de tamanho, limitado apenas a 30.000 chars de segurança)."
         )
 
@@ -688,7 +744,7 @@ if artigo_file:
                     f"\n--- DIAGNÓSTICO REDE/CROSSREF ---\n{diagnostico_links}\n"
                     f"\n--- REFERÊNCIAS ---\n{blocos['referencias']}"
                 )
-                res = realizar_analise(prompt, api_key, modelo_escolhido)
+                res = realizar_analise(prompt, api_key, modelo_escolhido, qtd_ref_chars)
                 st.markdown(aplicar_marcacao_vermelha_markdown(res), unsafe_allow_html=True)
                 st.download_button(
                     "📥 Baixar Relatório",
