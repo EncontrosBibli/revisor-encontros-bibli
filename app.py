@@ -8,6 +8,10 @@ import google.generativeai as genai
 import requests
 import streamlit as st
 from docx import Document
+from docx.shared import RGBColor
+
+COR_VERMELHA_HEX = "#c62828"
+COR_VERMELHA_RGB = RGBColor(0xC6, 0x28, 0x28)
 
 # --- 1. CONFIGURAÇÃO DA PÁGINA ---
 st.set_page_config(
@@ -55,6 +59,7 @@ st.markdown(
     }
 
     .stTabs { background-color: #ffffff; padding: 20px; border-radius: 12px; box-shadow: 0 2px 10px rgba(0,0,0,0.05); }
+    .alerta-vermelho { color: #c62828; font-weight: 600; }
     </style>
     """,
     unsafe_allow_html=True,
@@ -80,7 +85,7 @@ except Exception:
 st.sidebar.markdown("---")
 
 HEADERS_HTTP = {
-    "User-Agent": "Mozilla/5.0 (compatible; EncontrosBibliAuditor/2.0; +https://periodicos.ufsc.br)"
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 }
 
 
@@ -195,66 +200,108 @@ def _limpar_pontuacao_final(texto_url: str) -> str:
 def verificar_doi_crossref(doi: str) -> str:
     """Consulta a API do Crossref para verificar existência e metadados básicos do DOI."""
     doi_limpo = _limpar_pontuacao_final(doi)
-    doi_limpo = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", doi_limpo, flags=re.IGNORECASE).strip()
+    doi_limpo = re.sub(
+        r"^https?://(?:dx\.)?doi\.org/", "", doi_limpo, flags=re.IGNORECASE
+    ).strip()
     if not re.match(r"^10\.\d{4,9}/[-._;()/:A-Za-z0-9]+$", doi_limpo):
         return f"DOI '{doi_limpo}': formato sintático inválido."
 
     url_api = f"https://api.crossref.org/works/{quote(doi_limpo, safe='')}"
-    try:
-        resp = requests.get(url_api, headers=HEADERS_HTTP, timeout=8)
-        if resp.status_code == 200:
-            msg = resp.json().get("message", {})
-            titulos = msg.get("title") or []
-            titulo_api = titulos[0] if titulos else "Título não informado"
-            container = (msg.get("container-title") or [""])[0]
-            ano_api = ""
-            for campo in ("published-print", "published-online", "created"):
-                partes_data = msg.get(campo, {}).get("date-parts", [])
-                if partes_data and partes_data[0]:
-                    ano_api = str(partes_data[0][0])
-                    break
-            extra = f" | Periódico/Obra: {container}" if container else ""
-            ano_txt = f" | Ano: {ano_api}" if ano_api else ""
-            return f"DOI '{doi_limpo}': ENCONTRADO no Crossref -> Título registrado: '{titulo_api}'{extra}{ano_txt}"
-        if resp.status_code == 404:
-            return f"DOI '{doi_limpo}': NÃO encontrado no Crossref (HTTP 404)."
-        return f"DOI '{doi_limpo}': resposta inesperada do Crossref (HTTP {resp.status_code})."
-    except requests.RequestException as exc:
-        return f"DOI '{doi_limpo}': falha na consulta de rede ({exc.__class__.__name__})."
+    for tentativa in range(2):
+        try:
+            resp = requests.get(url_api, headers=HEADERS_HTTP, timeout=10)
+            if resp.status_code == 200:
+                msg = resp.json().get("message", {})
+                titulos = msg.get("title") or []
+                titulo_api = titulos[0] if titulos else "Título não informado"
+                container = (msg.get("container-title") or [""])[0]
+                ano_api = ""
+                for campo in ("published-print", "published-online", "created"):
+                    partes_data = msg.get(campo, {}).get("date-parts", [])
+                    if partes_data and partes_data[0]:
+                        ano_api = str(partes_data[0][0])
+                        break
+                extra = f" | Periódico/Obra: {container}" if container else ""
+                ano_txt = f" | Ano: {ano_api}" if ano_api else ""
+                return (
+                    f"DOI '{doi_limpo}': ENCONTRADO no Crossref -> "
+                    f"Título registrado: '{titulo_api}'{extra}{ano_txt}"
+                )
+            if resp.status_code == 404:
+                return f"DOI '{doi_limpo}': NÃO encontrado no Crossref (HTTP 404)."
+            return (
+                f"DOI '{doi_limpo}': resposta inesperada do Crossref (HTTP {resp.status_code})."
+            )
+        except requests.RequestException as exc:
+            if tentativa == 0:
+                time.sleep(1.5)
+                continue
+            return (
+                f"DOI '{doi_limpo}': falha temporária/rede na consulta "
+                f"({exc.__class__.__name__}) — não conclusivo sobre existência."
+            )
 
 
 def verificar_url_http(url: str) -> str:
     """Testa conectividade HTTP/HTTPS de uma URL evitando travar o fluxo."""
     url_limpa = _limpar_pontuacao_final(url)
-    try:
-        resp = requests.head(url_limpa, headers=HEADERS_HTTP, timeout=7, allow_redirects=True)
-        if resp.status_code in (403, 405) or resp.status_code >= 500:
-            resp = requests.get(
-                url_limpa, headers=HEADERS_HTTP, timeout=8, allow_redirects=True, stream=True
-            )
-        final_url = resp.url
-        redirecionou = f" -> redirecionou para {final_url}" if final_url != url_limpa else ""
-        if 200 <= resp.status_code < 400:
-            return f"URL '{url_limpa}': ACESSÍVEL (HTTP {resp.status_code}){redirecionou}."
-        return f"URL '{url_limpa}': retornou HTTP {resp.status_code}{redirecionou}."
-    except requests.exceptions.SSLError:
+    for tentativa in range(2):
         try:
-            resp = requests.get(
-                url_limpa, headers=HEADERS_HTTP, timeout=8, allow_redirects=True, verify=False
+            resp = requests.head(
+                url_limpa, headers=HEADERS_HTTP, timeout=10, allow_redirects=True
             )
-            return f"URL '{url_limpa}': acessível apenas sem verificação SSL (HTTP {resp.status_code})."
-        except requests.RequestException as exc2:
-            return f"URL '{url_limpa}': erro SSL e de conexão ({exc2.__class__.__name__})."
-    except requests.RequestException as exc:
-        return f"URL '{url_limpa}': indisponível ou erro de conexão ({exc.__class__.__name__})."
+            if resp.status_code in (401, 403, 405) or resp.status_code >= 500:
+                resp = requests.get(
+                    url_limpa,
+                    headers=HEADERS_HTTP,
+                    timeout=12,
+                    allow_redirects=True,
+                    stream=True,
+                )
+            final_url = resp.url
+            redirecionou = (
+                f" -> redirecionou para {final_url}" if final_url != url_limpa else ""
+            )
+            if 200 <= resp.status_code < 400:
+                return f"URL '{url_limpa}': ACESSÍVEL (HTTP {resp.status_code}){redirecionou}."
+            return f"URL '{url_limpa}': retornou HTTP {resp.status_code}{redirecionou}."
+        except requests.exceptions.SSLError:
+            try:
+                resp = requests.get(
+                    url_limpa,
+                    headers=HEADERS_HTTP,
+                    timeout=12,
+                    allow_redirects=True,
+                    verify=False,
+                )
+                return (
+                    f"URL '{url_limpa}': acessível apenas sem verificação SSL "
+                    f"(HTTP {resp.status_code})."
+                )
+            except requests.RequestException as exc2:
+                return (
+                    f"URL '{url_limpa}': erro SSL/rede ({exc2.__class__.__name__}) — "
+                    f"pode refletir bloqueio ou servidor antigo."
+                )
+        except requests.RequestException as exc:
+            if tentativa == 0:
+                time.sleep(1.5)
+                continue
+            return (
+                f"URL '{url_limpa}': falha de conexão ({exc.__class__.__name__}) — "
+                f"pode ser timeout/bloqueio de rede/servidor antigo, não prova inexistência."
+            )
 
 
 def auditar_links_referencias(bloco_referencias: str, max_itens: int = 35) -> str:
     """Extrai DOIs e URLs das linhas/entradas de referência e verifica via HTTP/Crossref."""
     linhas = [ln.strip() for ln in bloco_referencias.split("\n") if ln.strip()]
     entradas = [
-        ln for ln in linhas
-        if not ln.startswith("---") and len(ln) > 25 and re.search(r"https?://|10\.\d{4,9}/", ln)
+        ln
+        for ln in linhas
+        if not ln.startswith("---")
+        and len(ln) > 25
+        and re.search(r"https?://|10\.\d{4,9}/", ln)
     ][:max_itens]
 
     if not entradas:
@@ -262,20 +309,28 @@ def auditar_links_referencias(bloco_referencias: str, max_itens: int = 35) -> st
 
     relatorio_linhas = []
     for idx, entrada in enumerate(entradas, start=1):
-        dois = re.findall(r"(?:https?://(?:dx\.)?doi\.org/)?10\.\d{4,9}/[^\s<>\"']+", entrada, flags=re.IGNORECASE)
+        dois = re.findall(
+            r"(?:https?://(?:dx\.)?doi\.org/)?10\.\d{4,9}/[^\s<>\"']+",
+            entrada,
+            flags=re.IGNORECASE,
+        )
         urls = re.findall(r"https?://[^\s<>\"']+", entrada)
 
         dois_unicos = []
         for d in dois:
-            d_clean = _limpar_pontuacao_final(re.sub(r"^https?://(?:dx\.)?doi\.org/", "", d, flags=re.IGNORECASE))
+            d_clean = _limpar_pontuacao_final(
+                re.sub(r"^https?://(?:dx\.)?doi\.org/", "", d, flags=re.IGNORECASE)
+            )
             if d_clean not in dois_unicos:
                 dois_unicos.append(d_clean)
 
         urls_unicas = []
         for u in urls:
             u_clean = _limpar_pontuacao_final(u)
-            # Evita testar duas vezes a mesma URL de doi.org já coberta como DOI
-            if re.match(r"^https?://(?:dx\.)?doi\.org/10\.", u_clean, flags=re.IGNORECASE) and dois_unicos:
+            if (
+                re.match(r"^https?://(?:dx\.)?doi\.org/10\.", u_clean, flags=re.IGNORECASE)
+                and dois_unicos
+            ):
                 continue
             if u_clean not in urls_unicas:
                 urls_unicas.append(u_clean)
@@ -288,14 +343,48 @@ def auditar_links_referencias(bloco_referencias: str, max_itens: int = 35) -> st
             detalhes.append(verificar_url_http(u_clean))
 
         if detalhes:
-            relatorio_linhas.append(f"- Referência [{idx}] ({trecho_ref}): " + " | ".join(detalhes))
+            relatorio_linhas.append(
+                f"- Referência [{idx}] ({trecho_ref}): " + " | ".join(detalhes)
+            )
 
-    return "\n".join(relatorio_linhas) if relatorio_linhas else "Nenhum DOI ou URL verificável encontrado."
+    return (
+        "\n".join(relatorio_linhas)
+        if relatorio_linhas
+        else "Nenhum DOI ou URL verificável encontrado."
+    )
 
 
-def _adicionar_texto_com_negrito(paragrafo, texto_linha: str):
-    """Converte trechos **negrito** em runs formatados no python-docx."""
-    partes = re.split(r"(\*\*.*?\*\*)", texto_linha)
+_PADRAO_MARCADORES_VERMELHOS = re.compile(
+    r"(\[Inconsistência / indício suspeito\]|"
+    r"\[Não confirmável sem consulta externa\]|"
+    r"NÃO encontrado no Crossref \(HTTP 404\)|"
+    r"formato sintático inválido|"
+    r"falha de conexão \([^)]+\)[^.\n]*|"
+    r"falha temporária/rede[^.\n]*|"
+    r"erro SSL/rede[^.\n]*|"
+    r"retornou HTTP (?:4\d\d|5\d\d)[^.\n]*)",
+    re.IGNORECASE,
+)
+
+
+def aplicar_marcacao_vermelha_markdown(texto: str) -> str:
+    """Destaca em vermelho (#c62828) trechos críticos de alerta/erro para exibição no Streamlit."""
+    linhas_processadas = []
+    for linha in texto.split("\n"):
+        if re.match(r"^\s*#{1,3}\s+", linha):
+            linhas_processadas.append(linha)
+            continue
+        nova_linha = _PADRAO_MARCADORES_VERMELHOS.sub(
+            lambda m: f'<span style="color:{COR_VERMELHA_HEX};font-weight:bold;">{m.group(0)}</span>',
+            linha,
+        )
+        linhas_processadas.append(nova_linha)
+    return "\n".join(linhas_processadas)
+
+
+def _adicionar_run_formatado(paragrafo, texto_trecho: str, vermelho: bool = False):
+    """Divide trechos com **negrito** e aplica cor vermelha quando indicado."""
+    partes = re.split(r"(\*\*.*?\*\*)", texto_trecho)
     for parte in partes:
         if not parte:
             continue
@@ -303,11 +392,28 @@ def _adicionar_texto_com_negrito(paragrafo, texto_linha: str):
             run = paragrafo.add_run(parte[2:-2])
             run.bold = True
         else:
-            paragrafo.add_run(parte)
+            run = paragrafo.add_run(parte)
+        if vermelho:
+            run.font.color.rgb = COR_VERMELHA_RGB
+
+
+def _adicionar_texto_com_estilo(paragrafo, texto_linha: str):
+    """Converte **negrito** e destaca em vermelho trechos de alerta/erro no DOCX."""
+    marcada = _PADRAO_MARCADORES_VERMELHOS.sub(
+        lambda m: f"[[RED]]{m.group(0)}[[/RED]]", texto_linha
+    )
+    segmentos = re.split(r"(\[\[RED\]\].*?\[\[/RED\]\])", marcada)
+    for seg in segmentos:
+        if not seg:
+            continue
+        if seg.startswith("[[RED]]") and seg.endswith("[[/RED]]"):
+            _adicionar_run_formatado(paragrafo, seg[7:-8], vermelho=True)
+        else:
+            _adicionar_run_formatado(paragrafo, seg, vermelho=False)
 
 
 def gerar_docx(conteudo: str, titulo: str) -> BytesIO:
-    """Gera relatório DOCX com hierarquia básica de títulos, listas e negrito."""
+    """Gera relatório DOCX com títulos, listas, negrito e destaques em vermelho."""
     doc = Document()
     doc.add_heading(titulo, level=0)
 
@@ -325,10 +431,10 @@ def gerar_docx(conteudo: str, titulo: str) -> BytesIO:
         elif re.match(r"^[-*•]\s+", linha):
             texto_item = re.sub(r"^[-*•]\s+", "", linha)
             p = doc.add_paragraph(style="List Bullet")
-            _adicionar_texto_com_negrito(p, texto_item)
+            _adicionar_texto_com_estilo(p, texto_item)
         else:
             p = doc.add_paragraph()
-            _adicionar_texto_com_negrito(p, linha)
+            _adicionar_texto_com_estilo(p, linha)
 
     buf = BytesIO()
     doc.save(buf)
@@ -432,7 +538,7 @@ if artigo_file:
                     f"\n{blocos['maquetacao']}"
                 )
                 res = realizar_analise(prompt, api_key)
-                st.markdown(res)
+                st.markdown(aplicar_marcacao_vermelha_markdown(res), unsafe_allow_html=True)
                 st.download_button(
                     "📥 Baixar Relatório",
                     gerar_docx(res, "Revisao_Maquetacao"),
@@ -454,7 +560,7 @@ if artigo_file:
                     f"\n{blocos['gramatica']}"
                 )
                 res = realizar_analise(prompt, api_key)
-                st.markdown(res)
+                st.markdown(aplicar_marcacao_vermelha_markdown(res), unsafe_allow_html=True)
                 st.download_button(
                     "📥 Baixar Relatório",
                     gerar_docx(res, "Revisao_Citacoes"),
@@ -474,11 +580,16 @@ if artigo_file:
                     "Sua função é APENAS auditar e apontar conformidades, inconformidades normativas (NBR 6023 e regras da revista) e indícios de inconsistência ou possível invenção/alucinação.\n\n"
                     "REGRA DE DATAS E CRONOLOGIA: Uma obra só pode ser acessada após ou no momento de sua publicação (ou publicação antecipada/ahead of print/online first). "
                     "Apenas sinalize inconsistência cronológica se houver data posterior a " + data_hoje + " ou se a data de acesso for anterior à data de publicação sem explicação plausível.\n\n"
-                    "USE O DIAGNÓSTICO AUTOMÁTICO DE REDE/CROSSREF FORNECIDO ABAIXO COMO EVIDÊNCIA OBJETIVA para DOI e URL (quando Crossref retornar um título diferente do artigo ou HTTP 404 / URL indisponível, registre isso como alerta concreto; se houver bloqueio por firewall/timeout de rede, trate com cautela sem concluir invenção apenas por falha de rede).\n\n"
+                    "REGRA SOBRE FALHAS DE REDE (ConnectTimeout / ConnectionError / SSLError / bloqueio): "
+                    "Servidores institucionais antigos, repositórios ou periódicos acadêmicos frequentemente apresentam timeout, recusa de conexão ou bloqueio a requisições automatizadas. "
+                    "Uma falha de conexão isolada NÃO prova que a obra não existe nem que foi inventada por IA. "
+                    "Quando o restante da referência (autor, título, veículo/editora, ano e domínio) for coerente e a única limitação for falha de conexão/timeout, NÃO classifique automaticamente como invenção — prefira [Não confirmável sem consulta externa] ou [Consistência aparente] com ressalva de que a verificação online falhou por rede/timeout. "
+                    "Reserve indício forte de invenção/alucinação para casos com contradição concreta (ex.: DOI inexistente no Crossref com título/ano incompatíveis, URL/domínio artificial ou incongruência evidente na referência).\n\n"
+                    "USE O DIAGNÓSTICO AUTOMÁTICO DE REDE/CROSSREF FORNECIDO ABAIXO COMO EVIDÊNCIA OBJETIVA para DOI e URL.\n\n"
                     "Para CADA referência da lista, avalie de forma objetiva:\n"
                     "1. Título da obra / periódico: coerência do título, veículo e comparação com o título retornado pelo Crossref (quando disponível).\n"
                     "2. DOI: validade sintática, correspondência com a obra e resultado da consulta Crossref.\n"
-                    "3. URL: coerência do domínio/caminho e resultado do teste HTTP.\n"
+                    "3. URL: coerência do domínio/caminho e resultado do teste HTTP (lembrando que timeout/erro de conexão não comprova inexistência).\n"
                     "4. Local / veículo de publicação: compatibilidade de revista, editora, cidade ou base com a obra.\n"
                     "5. Livro / capítulo de livro: se houver livro ou capítulo, coerência da obra maior, autoria/organização, paginação e publicação.\n"
                     "6. Legislação / leis: se houver lei, decreto ou norma jurídica, consistência da identificação e indícios de inconsistência ou invenção.\n"
@@ -488,7 +599,7 @@ if artigo_file:
                     f"\n--- REFERÊNCIAS ORIGINAIS ---\n{blocos['referencias']}"
                 )
                 res = realizar_analise(prompt, api_key)
-                st.markdown(res)
+                st.markdown(aplicar_marcacao_vermelha_markdown(res), unsafe_allow_html=True)
                 st.download_button(
                     "📥 Baixar Relatório",
                     gerar_docx(res, "Auditoria_Referencias"),
