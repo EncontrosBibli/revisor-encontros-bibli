@@ -349,21 +349,13 @@ if artigo_file:
                 )
 
     with tab3:
-        st.subheader("Validação de Referências (NBR 6023)")
-        if st.button("Validar Referências"):
-            with st.spinner("Conferindo ABNT..."):
+        st.subheader("Auditoria de Referências (NBR 6023 e Credibilidade)")
+        if st.button("Auditar Referências"):
+            with st.spinner("Auditando referências item a item..."):
                 prompt = (
-                    "Aja como Bibliotecário da UFSC em atuação na Encontros Bibli. Valide conforme NBR 6023:\n"
-                    "1. TÍTULO DA OBRA: Em NEGRITO (no caso de capítulo de livro, negrito no título do livro).\n"
-                    "2. DOI: Obrigatório quando existente, em formato URL completa (https://doi.org/...).\n"
-                    "3. NOMES E ORDEM: Padrão SOBRENOME, Nome e verificação de ordem alfabética.\n"
-                    "4. PRESERVAÇÃO DE DADOS E CONCISÃO: Preserve os dados originais (nomes já em caixa alta, datas reais de acesso/publicação, títulos e URLs). Apresente primeiro a lista de referências e, ao final, um resumo objetivo apenas das alterações efetivamente realizadas (sem repetir blocos genéricos idênticos em cada item).\n"
-                    f"\nReferências:\n{blocos['referencias']}"
-                )
-                res = realizar_analise(prompt, api_key)
-                st.markdown(res)
-                st.download_button(
-                    "📥 Baixar Relatório",
-                    gerar_docx(res, "Referencias"),
-                    "referencias.docx",
-                )
+                    "Aja como Bibliotecário da UFSC em atuação na Encontros Bibli. "
+                    "PROIBIÇÃO ABSOLUTA DE MODIFICAÇÃO: NÃO reescreva, NÃO corrija, NÃO numere, NÃO reordene e NÃO altere o texto original das referências. "
+                    "Sua função é APENAS auditar e apontar conformidades, inconformidades normativas (NBR 6023 e regras da revista) e indícios de inconsistência ou possível invenção/alucinação.\n\n"
+                    "Para CADA referência da lista, avalie de forma objetiva:\n"
+                    "1. Título da obra / periódico: se a estrutura e o título fazem sentido e indicam publicação em veículo real.\n"
+                    "2. DOI: se o formato de DOI/URL é válido e coerente com os dados da referência (lembrando que a verificação de link ativo/HTTP ao vivo exige consulta externa e
