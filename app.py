@@ -83,7 +83,6 @@ def extrair_texto_docx(arquivo_docx) -> str:
     doc = Document(arquivo_docx)
     partes = []
 
-    # Cabeçalhos das seções (sem duplicar textos iguais em sequência)
     cabecalhos_vistos = set()
     for section in doc.sections:
         texto_hdr = "\n".join(
@@ -93,13 +92,11 @@ def extrair_texto_docx(arquivo_docx) -> str:
             cabecalhos_vistos.add(texto_hdr)
             partes.append(f"[CABEÇALHO]\n{texto_hdr}")
 
-    # Parágrafos do corpo
     for p in doc.paragraphs:
         texto = p.text.strip()
         if texto:
             partes.append(texto)
 
-    # Tabelas (útil para quadros, metadados tabulados ou ilustrações em tabela)
     for idx_tab, tabela in enumerate(doc.tables, start=1):
         linhas_tab = []
         for row in tabela.rows:
@@ -138,15 +135,14 @@ def extrair_contexto_ilustracoes(texto: str) -> str:
     selecionados = []
     for idx, p in enumerate(paragrafos):
         if padrao_ilust.search(p):
-            # Inclui um parágrafo anterior e posterior para contexto de chamada, título e fonte
             inicio = max(0, idx - 1)
-            fim = min(len(paragrafos), idx + 2)
+            fim = min(len(paragrafos), idx + 4)
             bloco = "\n".join(paragrafos[inicio:fim])
             if bloco not in selecionados:
                 selecionados.append(bloco)
 
     resumo_ilust = "\n\n---\n".join(selecionados)
-    return resumo_ilust[:18000]
+    return resumo_ilust[:30000]
 
 
 def preparar_blocos_texto(texto: str) -> dict:
@@ -312,7 +308,8 @@ if artigo_file:
         if st.button("Executar Análise de Forma"):
             with st.spinner("Conferindo normas, tipologia e ilustrações..."):
                 prompt = (
-                    "Aja como Editor de Layout da Revista Encontros Bibli. Analise conforme o Tutorial 10/04/2025:\n\n"
+                    "Aja como Editor de Layout da Revista Encontros Bibli. Dirija-se à equipe editorial de forma objetiva e direta. "
+                    "Analise conforme o Tutorial 10/04/2025:\n\n"
                     "1. TIPOLOGIA (Cabeçalho 1ª pág / início): Verificar se consta explicitamente Artigo original, Artigo de dados, Ensaio ou Estudo de casos (traduzido se EN/ES).\n"
                     "2. FORMATO CORPO: Lembrar requisitos de texto justificado, recuo 1,25cm e espaçamento 1,5 (informando o que não é visível em texto puro).\n"
                     "3. ILUSTRAÇÕES (Tabelas, Quadros e Figuras): Analise o bloco de ocorrências extraídas do artigo inteiro. Verifique cada Figura, Tabela ou Quadro encontrado: se foi chamado no texto antes de aparecer, se tem Título ACIMA e Fonte ABAIXO.\n"
@@ -332,9 +329,10 @@ if artigo_file:
     with tab2:
         st.subheader("Revisão Linguística e Cruzamento de Citações")
         if st.button("Executar Revisão e Cruzamento"):
-            with st.spinner("Analisando gramática e cruzando citações com referências..."):
+            with st.spinner("Analisando gramática e cruzando referências..."):
                 prompt = (
-                    "Aja como revisor acadêmico da Encontros Bibli. Analise NBR 10520 e Gramática no idioma do manuscrito:\n"
+                    "Aja como revisor acadêmico da Encontros Bibli. Dirija-se à equipe editorial e aos autores de forma objetiva. "
+                    "Analise NBR 10520 e Gramática no idioma do manuscrito:\n"
                     "1. CITAÇÕES LONGAS E CURTAS: Citações com mais de 3 linhas exigem recuo 4cm, Arial 10, sem aspas; 'et al.' em itálico. Se não houver citações longas no texto fornecido, declare isso explicitamente sem inventar problemas.\n"
                     "2. CRUZAMENTO CRÍTICO (TEXTO x REFERÊNCIAS): Leia TODO o corpo do texto enviado (incluindo citações narrativas como 'Autor y Autor (Ano)' e entre parênteses '(Autor, Ano)') e compare com a lista completa de referências:\n"
                     "   - Liste autores citados no corpo do texto que estão AUSENTES nas referências.\n"
@@ -355,11 +353,11 @@ if artigo_file:
         if st.button("Validar Referências"):
             with st.spinner("Conferindo ABNT..."):
                 prompt = (
-                    "Aja como Bibliotecário da UFSC. Valide conforme NBR 6023:\n"
+                    "Aja como Bibliotecário da UFSC em atuação na Encontros Bibli. Valide conforme NBR 6023:\n"
                     "1. TÍTULO DA OBRA: Em NEGRITO (no caso de capítulo de livro, negrito no título do livro).\n"
                     "2. DOI: Obrigatório quando existente, em formato URL completa (https://doi.org/...).\n"
                     "3. NOMES E ORDEM: Padrão SOBRENOME, Nome e verificação de ordem alfabética.\n"
-                    "4. PRESERVAÇÃO DE DADOS: Não altere nomes de autores, títulos ou URLs originais ao apontar ajustes.\n"
+                    "4. PRESERVAÇÃO DE DADOS E CONCISÃO: Preserve os dados originais (nomes já em caixa alta, datas reais de acesso/publicação, títulos e URLs). Apresente primeiro a lista de referências e, ao final, um resumo objetivo apenas das alterações efetivamente realizadas (sem repetir blocos genéricos idênticos em cada item).\n"
                     f"\nReferências:\n{blocos['referencias']}"
                 )
                 res = realizar_analise(prompt, api_key)
