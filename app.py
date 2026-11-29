@@ -158,10 +158,10 @@ def extrair_contexto_ilustracoes(texto: str) -> str:
 
 
 def preparar_blocos_texto(texto: str) -> dict:
-    """Monta trechos completos e direcionados para cada aba."""
+    """Monta trechos direcionados para cada aba, mantendo Referências isoladas."""
     idx_ref = localizar_indice_referencias(texto)
 
-    abertura = texto[:12000]
+    abertura = texto[:10000]
     ilustracoes = extrair_contexto_ilustracoes(texto)
     bloco_maquetacao = (
         f"--- ABERTURA E METADADOS DO ARTIGO ---\n{abertura}\n\n"
@@ -170,18 +170,19 @@ def preparar_blocos_texto(texto: str) -> dict:
     )
 
     if idx_ref != -1:
-        bloco_referencias = texto[idx_ref : idx_ref + 25000]
-        corpo_completo = texto[:idx_ref][:65000]
+        # Apenas a seção de Referências (sem o corpo do artigo)
+        bloco_referencias = texto[idx_ref : idx_ref + 16000]
+        corpo_completo = texto[:idx_ref][:50000]
         bloco_gramatica_cruzamento = (
-            f"--- CORPO COMPLETO DO ARTIGO (ATÉ AS REFERÊNCIAS) ---\n{corpo_completo}\n\n"
-            f"--- LISTA COMPLETA DE REFERÊNCIAS ---\n{bloco_referencias}"
+            f"--- CORPO DO ARTIGO (ATÉ AS REFERÊNCIAS) ---\n{corpo_completo}\n\n"
+            f"--- LISTA DE REFERÊNCIAS ---\n{bloco_referencias}"
         )
     else:
-        bloco_referencias = texto[-22000:] if len(texto) > 22000 else texto
-        corpo_completo = texto[:65000]
+        bloco_referencias = texto[-14000:] if len(texto) > 14000 else texto
+        corpo_completo = texto[:50000]
         bloco_gramatica_cruzamento = (
             f"--- TEXTO DO ARTIGO ---\n{corpo_completo}\n\n"
-            f"--- TRECHO FINAL (REFERÊNCIAS) ---\n{bloco_referencias}"
+            f"--- TRECHO FINAL ---\n{bloco_referencias}"
         )
 
     return {
@@ -293,7 +294,7 @@ def verificar_url_http(url: str) -> str:
             )
 
 
-def auditar_links_referencias(bloco_referencias: str, max_itens: int = 35) -> str:
+def auditar_links_referencias(bloco_referencias: str, max_itens: int = 25) -> str:
     """Extrai DOIs e URLs das linhas/entradas de referência e verifica via HTTP/Crossref."""
     linhas = [ln.strip() for ln in bloco_referencias.split("\n") if ln.strip()]
     entradas = [
@@ -469,7 +470,7 @@ def realizar_analise(prompt: str, api_key: str, tentativas: int = 3) -> str:
             erro_str = str(e)
             if "429" in erro_str or "ResourceExhausted" in erro_str:
                 if tentativa < tentativas:
-                    time.sleep(20 * tentativa)
+                    time.sleep(30 * tentativa)
                     continue
                 return (
                     "⚠️ **ERRO_COTA (429):** Limite de requisições ou tokens por minuto da API gratuita "
@@ -485,7 +486,7 @@ with st.sidebar:
     st.header("Configuração")
     api_key_input = st.text_input("🔑 API Key:", type="password")
     api_key = api_key_input if api_key_input else st.secrets.get("GEMINI_API_KEY", "")
-    st.caption("💡 Dica: no plano gratuito, aguarde ~15–30s entre uma aba e outra para evitar erro 429.")
+    st.caption("💡 Dica: no plano gratuito, aguarde ~30–60s entre uma aba e outra para evitar erro 429.")
     if st.button("🧹 Limpar Sessão"):
         st.session_state.clear()
         st.rerun()
@@ -568,14 +569,18 @@ if artigo_file:
                 )
 
     with tab3:
-        st.subheader("Auditoria de Referências (NBR 6023, Rede e Credibilidade)")
+        st.subheader("Auditoria de Referências (Somente Seção de Referências)")
         if st.button("Auditar Referências"):
             data_hoje = datetime.now().strftime("%d/%m/%Y")
-            with st.spinner("Verificando DOIs/URLs na rede e auditando referências item a item..."):
-                diagnostico_links = auditar_links_referencias(blocos["referencias"])
+            with st.spinner("Verificando DOIs/URLs e auditando apenas a seção de Referências..."):
+                diagnostico_links = auditar_links_referencias(
+                    blocos["referencias"], max_itens=25
+                )
                 prompt = (
                     "Aja como Bibliotecário da UFSC em atuação na Encontros Bibli, sem usar nomes pessoais fictícios ou inventados. "
                     f"DATA DE REFERÊNCIA ATUAL: {data_hoje}. Qualquer data de publicação ou acesso igual ou anterior a {data_hoje} NÃO é data futura.\n\n"
+                    "ESCOPO RESTRITO: Analise EXCLUSIVAMENTE o bloco da seção de Referências fornecido abaixo. "
+                    "NÃO analise o corpo do artigo, introdução, metodologia ou resultados.\n\n"
                     "PROIBIÇÃO ABSOLUTA DE MODIFICAÇÃO: NÃO reescreva, NÃO corrija, NÃO numere, NÃO reordene e NÃO altere o texto original das referências. "
                     "Sua função é APENAS auditar e apontar conformidades, inconformidades normativas (NBR 6023 e regras da revista) e indícios de inconsistência ou possível invenção/alucinação.\n\n"
                     "REGRA DE DATAS E CRONOLOGIA: Uma obra só pode ser acessada após ou no momento de sua publicação (ou publicação antecipada/ahead of print/online first). "
@@ -583,7 +588,7 @@ if artigo_file:
                     "REGRA SOBRE FALHAS DE REDE (ConnectTimeout / ConnectionError / SSLError / bloqueio): "
                     "Servidores institucionais antigos, repositórios ou periódicos acadêmicos frequentemente apresentam timeout, recusa de conexão ou bloqueio a requisições automatizadas. "
                     "Uma falha de conexão isolada NÃO prova que a obra não existe nem que foi inventada por IA. "
-                    "Quando o restante da referência (autor, título, veículo/editora, ano e domínio) for coerente e a única limitação for falha de conexão/timeout, NÃO classifique automaticamente como invenção — prefira [Não confirmável sem consulta externa] ou [Consistência aparente] com ressalva de que a verificação online falhou por rede/timeout. "
+                    "Quando o restante da referência (autor, título, veículo/editora, ano e domínio) for coerente e a única limitação for falha de conexão/timeout, NÃO classifique automaticamente como invenção — prefira [Não confirmável sem consulta externa] ou [Consistência aparente] com ressalva de falha de rede/timeout. "
                     "Reserve indício forte de invenção/alucinação para casos com contradição concreta (ex.: DOI inexistente no Crossref com título/ano incompatíveis, URL/domínio artificial ou incongruência evidente na referência).\n\n"
                     "USE O DIAGNÓSTICO AUTOMÁTICO DE REDE/CROSSREF FORNECIDO ABAIXO COMO EVIDÊNCIA OBJETIVA para DOI e URL.\n\n"
                     "Para CADA referência da lista, avalie de forma objetiva:\n"
@@ -595,8 +600,8 @@ if artigo_file:
                     "6. Legislação / leis: se houver lei, decreto ou norma jurídica, consistência da identificação e indícios de inconsistência ou invenção.\n"
                     "7. Status de credibilidade: classifique como [Consistência aparente], [Inconsistência / indício suspeito] ou [Não confirmável sem consulta externa].\n\n"
                     "Ao final, apresente um RESUMO GERAL com a contagem de itens por status e os principais alertas encontrados.\n"
-                    f"\n--- DIAGNÓSTICO AUTOMÁTICO DE DOIS E URLS (PYTHON / CROSSREF / HTTP) ---\n{diagnostico_links}\n"
-                    f"\n--- REFERÊNCIAS ORIGINAIS ---\n{blocos['referencias']}"
+                    f"\n--- DIAGNÓSTICO AUTOMÁTICO DE DOIS E URLS ---\n{diagnostico_links}\n"
+                    f"\n--- SEÇÃO DE REFERÊNCIAS ---\n{blocos['referencias']}"
                 )
                 res = realizar_analise(prompt, api_key)
                 st.markdown(aplicar_marcacao_vermelha_markdown(res), unsafe_allow_html=True)
