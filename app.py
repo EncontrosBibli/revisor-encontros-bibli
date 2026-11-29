@@ -2,8 +2,10 @@ import re
 import time
 from datetime import datetime
 from io import BytesIO
+from urllib.parse import quote
 
 import google.generativeai as genai
+import requests
 import streamlit as st
 from docx import Document
 
@@ -76,6 +78,10 @@ except Exception:
     st.sidebar.write("## Encontros Bibli")
 
 st.sidebar.markdown("---")
+
+HEADERS_HTTP = {
+    "User-Agent": "Mozilla/5.0 (compatible; EncontrosBibliAuditor/2.0; +https://periodicos.ufsc.br)"
+}
 
 
 # --- 4. FUNÇÕES DE APOIO ---
@@ -179,6 +185,112 @@ def preparar_blocos_texto(texto: str) -> dict:
         "referencias": bloco_referencias,
         "referencias_encontradas": idx_ref != -1,
     }
+
+
+def _limpar_pontuacao_final(texto_url: str) -> str:
+    """Remove pontuação final típica colada em URLs/DOIs no fim de frases."""
+    return texto_url.rstrip(".,;)]\"'")
+
+
+def verificar_doi_crossref(doi: str) -> str:
+    """Consulta a API do Crossref para verificar existência e metadados básicos do DOI."""
+    doi_limpo = _limpar_pontuacao_final(doi)
+    doi_limpo = re.sub(r"^https?://(?:dx\.)?doi\.org/", "", doi_limpo, flags=re.IGNORECASE).strip()
+    if not re.match(r"^10\.\d{4,9}/[-._;()/:A-Za-z0-9]+$", doi_limpo):
+        return f"DOI '{doi_limpo}': formato sintático inválido."
+
+    url_api = f"https://api.crossref.org/works/{quote(doi_limpo, safe='')}"
+    try:
+        resp = requests.get(url_api, headers=HEADERS_HTTP, timeout=8)
+        if resp.status_code == 200:
+            msg = resp.json().get("message", {})
+            titulos = msg.get("title") or []
+            titulo_api = titulos[0] if titulos else "Título não informado"
+            container = (msg.get("container-title") or [""])[0]
+            ano_api = ""
+            for campo in ("published-print", "published-online", "created"):
+                partes_data = msg.get(campo, {}).get("date-parts", [])
+                if partes_data and partes_data[0]:
+                    ano_api = str(partes_data[0][0])
+                    break
+            extra = f" | Periódico/Obra: {container}" if container else ""
+            ano_txt = f" | Ano: {ano_api}" if ano_api else ""
+            return f"DOI '{doi_limpo}': ENCONTRADO no Crossref -> Título registrado: '{titulo_api}'{extra}{ano_txt}"
+        if resp.status_code == 404:
+            return f"DOI '{doi_limpo}': NÃO encontrado no Crossref (HTTP 404)."
+        return f"DOI '{doi_limpo}': resposta inesperada do Crossref (HTTP {resp.status_code})."
+    except requests.RequestException as exc:
+        return f"DOI '{doi_limpo}': falha na consulta de rede ({exc.__class__.__name__})."
+
+
+def verificar_url_http(url: str) -> str:
+    """Testa conectividade HTTP/HTTPS de uma URL evitando travar o fluxo."""
+    url_limpa = _limpar_pontuacao_final(url)
+    try:
+        resp = requests.head(url_limpa, headers=HEADERS_HTTP, timeout=7, allow_redirects=True)
+        if resp.status_code in (403, 405) or resp.status_code >= 500:
+            resp = requests.get(
+                url_limpa, headers=HEADERS_HTTP, timeout=8, allow_redirects=True, stream=True
+            )
+        final_url = resp.url
+        redirecionou = f" -> redirecionou para {final_url}" if final_url != url_limpa else ""
+        if 200 <= resp.status_code < 400:
+            return f"URL '{url_limpa}': ACESSÍVEL (HTTP {resp.status_code}){redirecionou}."
+        return f"URL '{url_limpa}': retornou HTTP {resp.status_code}{redirecionou}."
+    except requests.exceptions.SSLError:
+        try:
+            resp = requests.get(
+                url_limpa, headers=HEADERS_HTTP, timeout=8, allow_redirects=True, verify=False
+            )
+            return f"URL '{url_limpa}': acessível apenas sem verificação SSL (HTTP {resp.status_code})."
+        except requests.RequestException as exc2:
+            return f"URL '{url_limpa}': erro SSL e de conexão ({exc2.__class__.__name__})."
+    except requests.RequestException as exc:
+        return f"URL '{url_limpa}': indisponível ou erro de conexão ({exc.__class__.__name__})."
+
+
+def auditar_links_referencias(bloco_referencias: str, max_itens: int = 35) -> str:
+    """Extrai DOIs e URLs das linhas/entradas de referência e verifica via HTTP/Crossref."""
+    linhas = [ln.strip() for ln in bloco_referencias.split("\n") if ln.strip()]
+    entradas = [
+        ln for ln in linhas
+        if not ln.startswith("---") and len(ln) > 25 and re.search(r"https?://|10\.\d{4,9}/", ln)
+    ][:max_itens]
+
+    if not entradas:
+        return "Nenhum DOI ou URL detectado automaticamente nas referências."
+
+    relatorio_linhas = []
+    for idx, entrada in enumerate(entradas, start=1):
+        dois = re.findall(r"(?:https?://(?:dx\.)?doi\.org/)?10\.\d{4,9}/[^\s<>\"']+", entrada, flags=re.IGNORECASE)
+        urls = re.findall(r"https?://[^\s<>\"']+", entrada)
+
+        dois_unicos = []
+        for d in dois:
+            d_clean = _limpar_pontuacao_final(re.sub(r"^https?://(?:dx\.)?doi\.org/", "", d, flags=re.IGNORECASE))
+            if d_clean not in dois_unicos:
+                dois_unicos.append(d_clean)
+
+        urls_unicas = []
+        for u in urls:
+            u_clean = _limpar_pontuacao_final(u)
+            # Evita testar duas vezes a mesma URL de doi.org já coberta como DOI
+            if re.match(r"^https?://(?:dx\.)?doi\.org/10\.", u_clean, flags=re.IGNORECASE) and dois_unicos:
+                continue
+            if u_clean not in urls_unicas:
+                urls_unicas.append(u_clean)
+
+        trecho_ref = entrada[:110] + ("..." if len(entrada) > 110 else "")
+        detalhes = []
+        for d_clean in dois_unicos:
+            detalhes.append(verificar_doi_crossref(d_clean))
+        for u_clean in urls_unicas:
+            detalhes.append(verificar_url_http(u_clean))
+
+        if detalhes:
+            relatorio_linhas.append(f"- Referência [{idx}] ({trecho_ref}): " + " | ".join(detalhes))
+
+    return "\n".join(relatorio_linhas) if relatorio_linhas else "Nenhum DOI ou URL verificável encontrado."
 
 
 def _adicionar_texto_com_negrito(paragrafo, texto_linha: str):
@@ -350,10 +462,11 @@ if artigo_file:
                 )
 
     with tab3:
-        st.subheader("Auditoria de Referências (NBR 6023 e Credibilidade)")
+        st.subheader("Auditoria de Referências (NBR 6023, Rede e Credibilidade)")
         if st.button("Auditar Referências"):
             data_hoje = datetime.now().strftime("%d/%m/%Y")
-            with st.spinner("Auditando referências item a item..."):
+            with st.spinner("Verificando DOIs/URLs na rede e auditando referências item a item..."):
+                diagnostico_links = auditar_links_referencias(blocos["referencias"])
                 prompt = (
                     "Aja como Bibliotecário da UFSC em atuação na Encontros Bibli, sem usar nomes pessoais fictícios ou inventados. "
                     f"DATA DE REFERÊNCIA ATUAL: {data_hoje}. Qualquer data de publicação ou acesso igual ou anterior a {data_hoje} NÃO é data futura.\n\n"
@@ -361,16 +474,18 @@ if artigo_file:
                     "Sua função é APENAS auditar e apontar conformidades, inconformidades normativas (NBR 6023 e regras da revista) e indícios de inconsistência ou possível invenção/alucinação.\n\n"
                     "REGRA DE DATAS E CRONOLOGIA: Uma obra só pode ser acessada após ou no momento de sua publicação (ou publicação antecipada/ahead of print/online first). "
                     "Apenas sinalize inconsistência cronológica se houver data posterior a " + data_hoje + " ou se a data de acesso for anterior à data de publicação sem explicação plausível.\n\n"
+                    "USE O DIAGNÓSTICO AUTOMÁTICO DE REDE/CROSSREF FORNECIDO ABAIXO COMO EVIDÊNCIA OBJETIVA para DOI e URL (quando Crossref retornar um título diferente do artigo ou HTTP 404 / URL indisponível, registre isso como alerta concreto; se houver bloqueio por firewall/timeout de rede, trate com cautela sem concluir invenção apenas por falha de rede).\n\n"
                     "Para CADA referência da lista, avalie de forma objetiva:\n"
-                    "1. Título da obra / periódico: se a estrutura e o título fazem sentido e indicam publicação em veículo real.\n"
-                    "2. DOI: se o formato de DOI/URL é válido e coerente com os dados da referência (lembrando que a verificação de link ativo/HTTP ao vivo exige consulta externa e não é feita diretamente pelo modelo).\n"
-                    "3. URL: se o endereço/domínio informado é coerente com o veículo ou repositório declarado (sem afirmar que está online/ativo sem teste externo).\n"
-                    "4. Local / veículo de publicação: se revista, editora, cidade ou base informada condiz com a obra.\n"
-                    "5. Livro / capítulo de livro: se houver livro ou capítulo, verifique coerência da obra maior, autoria/organização, paginação e publicação.\n"
-                    "6. Legislação / leis: se houver lei, decreto ou norma jurídica, avalie a consistência da identificação e se há indício de inconsistência ou possível invenção.\n"
-                    "7. Status de credibilidade: classifique como [Consistência aparente], [Inconsistência / indício suspeito] ou [Não confirmável sem consulta externa], sem afirmar categoricamente que é invenção de IA apenas por não reconhecer a obra ou por datas válidas até " + data_hoje + ".\n\n"
+                    "1. Título da obra / periódico: coerência do título, veículo e comparação com o título retornado pelo Crossref (quando disponível).\n"
+                    "2. DOI: validade sintática, correspondência com a obra e resultado da consulta Crossref.\n"
+                    "3. URL: coerência do domínio/caminho e resultado do teste HTTP.\n"
+                    "4. Local / veículo de publicação: compatibilidade de revista, editora, cidade ou base com a obra.\n"
+                    "5. Livro / capítulo de livro: se houver livro ou capítulo, coerência da obra maior, autoria/organização, paginação e publicação.\n"
+                    "6. Legislação / leis: se houver lei, decreto ou norma jurídica, consistência da identificação e indícios de inconsistência ou invenção.\n"
+                    "7. Status de credibilidade: classifique como [Consistência aparente], [Inconsistência / indício suspeito] ou [Não confirmável sem consulta externa].\n\n"
                     "Ao final, apresente um RESUMO GERAL com a contagem de itens por status e os principais alertas encontrados.\n"
-                    f"\nReferências:\n{blocos['referencias']}"
+                    f"\n--- DIAGNÓSTICO AUTOMÁTICO DE DOIS E URLS (PYTHON / CROSSREF / HTTP) ---\n{diagnostico_links}\n"
+                    f"\n--- REFERÊNCIAS ORIGINAIS ---\n{blocos['referencias']}"
                 )
                 res = realizar_analise(prompt, api_key)
                 st.markdown(res)
