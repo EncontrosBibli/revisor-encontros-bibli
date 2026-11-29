@@ -358,4 +358,19 @@ if artigo_file:
                     "Sua função é APENAS auditar e apontar conformidades, inconformidades normativas (NBR 6023 e regras da revista) e indícios de inconsistência ou possível invenção/alucinação.\n\n"
                     "Para CADA referência da lista, avalie de forma objetiva:\n"
                     "1. Título da obra / periódico: se a estrutura e o título fazem sentido e indicam publicação em veículo real.\n"
-                    "2. DOI: se o formato de DOI/URL é válido e coerente com os dados da referência (lembrando que a verificação de link ativo/HTTP ao vivo exige consulta externa e
+                    "2. DOI: se o formato de DOI/URL é válido e coerente com os dados da referência (lembrando que a verificação de link ativo/HTTP ao vivo exige consulta externa e não é feita diretamente pelo modelo).\n"
+                    "3. URL: se o endereço/domínio informado é coerente com o veículo ou repositório declarado (sem afirmar que está online/ativo sem teste externo).\n"
+                    "4. Local / veículo de publicação: se revista, editora, cidade ou base informada condiz com a obra.\n"
+                    "5. Livro / capítulo de livro: se houver livro ou capítulo, verifique coerência da obra maior, autoria/organização, paginação e publicação.\n"
+                    "6. Legislação / leis: se houver lei, decreto ou norma jurídica, avalie a consistência da identificação e se há indício de inconsistência ou possível invenção.\n"
+                    "7. Status de credibilidade: classifique como [Consistência aparente], [Inconsistência / indício suspeito] ou [Não confirmável sem consulta externa], sem afirmar categoricamente que é invenção de IA apenas por não reconhecer a obra.\n\n"
+                    "Ao final, apresente um RESUMO GERAL com a contagem de itens por status e os principais alertas encontrados.\n"
+                    f"\nReferências:\n{blocos['referencias']}"
+                )
+                res = realizar_analise(prompt, api_key)
+                st.markdown(res)
+                st.download_button(
+                    "📥 Baixar Relatório",
+                    gerar_docx(res, "Auditoria_Referencias"),
+                    "referencias.docx",
+                )
