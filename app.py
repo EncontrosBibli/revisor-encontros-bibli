@@ -12,7 +12,7 @@ from docx.shared import RGBColor
 
 COR_VERMELHA_HEX = "#c62828"
 COR_VERMELHA_RGB = RGBColor(0xC6, 0x28, 0x28)
-TEMPO_ESPERA_API = 60  # segundos recomendados entre requisições no plano gratuito
+TEMPO_ESPERA_API = 60
 
 # --- 1. CONFIGURAÇÃO DA PÁGINA ---
 st.set_page_config(
@@ -60,7 +60,6 @@ st.markdown(
     }
 
     .stTabs { background-color: #ffffff; padding: 20px; border-radius: 12px; box-shadow: 0 2px 10px rgba(0,0,0,0.05); }
-    .alerta-vermelho { color: #c62828; font-weight: 600; }
     </style>
     """,
     unsafe_allow_html=True,
@@ -123,7 +122,7 @@ def extrair_texto_docx(arquivo_docx) -> str:
 
 
 def localizar_indice_referencias(texto: str) -> int:
-    """Tenta localizar o início da seção de referências no texto."""
+    """Localiza o início da seção de Referências quando o título está em uma linha isolada."""
     padrao = re.compile(
         r"^\s*(?:#+\s*)?(?:\d+[\.\s]+)?(?:refer[êe]ncias(?:\s+bibliogr[áa]ficas)?|references)\s*$",
         re.IGNORECASE | re.MULTILINE,
@@ -136,6 +135,21 @@ def localizar_indice_referencias(texto: str) -> int:
             return posteriores[-1]
         return matches[-1].start()
     return -1
+
+
+def localizar_fim_referencias(texto_a_partir_ref: str) -> int:
+    """Se houver próxima seção isolada após Referências (ex.: Notas, Apêndice, Anexo), delimita o fim."""
+    padrao_proxima_secao = re.compile(
+        r"^\s*(?:#+\s*)?(?:\d+[\.\s]+)?(?:notas(?:\s+de\s+fim)?|ap[êe]ndice|anexo|gloss[áa]rio|agradecimentos)\s*$",
+        re.IGNORECASE | re.MULTILINE,
+    )
+    # Ignora a própria primeira linha ("Referências...")
+    linhas_break = texto_a_partir_ref.find("\n")
+    inicio_busca = linhas_break + 1 if linhas_break != -1 else 0
+    match = padrao_proxima_secao.search(texto_a_partir_ref, pos=inicio_busca)
+    if match:
+        return match.start()
+    return len(texto_a_partir_ref)
 
 
 def extrair_contexto_ilustracoes(texto: str) -> str:
@@ -159,7 +173,7 @@ def extrair_contexto_ilustracoes(texto: str) -> str:
 
 
 def preparar_blocos_texto(texto: str) -> dict:
-    """Monta trechos direcionados para cada aba, mantendo apenas blocos['referencias'] em 9.000 chars."""
+    """Monta trechos direcionados para cada aba preservando o lote integral de Referências."""
     idx_ref = localizar_indice_referencias(texto)
 
     abertura = texto[:12000]
@@ -171,27 +185,33 @@ def preparar_blocos_texto(texto: str) -> dict:
     )
 
     if idx_ref != -1:
-        trecho_ref_completo = texto[idx_ref:]
-        bloco_referencias = trecho_ref_completo[:9000]
-        referencias_truncadas = len(trecho_ref_completo) > 9000
+        trecho_ref_bruto = texto[idx_ref:]
+        fim_ref = localizar_fim_referencias(trecho_ref_bruto)
+        secao_ref_exata = trecho_ref_bruto[:fim_ref].strip()
+        caracteres_ref_exatos = len(secao_ref_exata)
+        bloco_referencias = secao_ref_exata[:30000]
+        referencias_truncadas = len(secao_ref_exata) > 30000
         corpo_completo = texto[:idx_ref][:65000]
         bloco_gramatica_cruzamento = (
             f"--- CORPO COMPLETO DO ARTIGO (ATÉ AS REFERÊNCIAS) ---\n{corpo_completo}\n\n"
-            f"--- LISTA COMPLETA DE REFERÊNCIAS ---\n{trecho_ref_completo[:25000]}"
+            f"--- LISTA COMPLETA DE REFERÊNCIAS ---\n{secao_ref_exata[:25000]}"
         )
     else:
-        bloco_referencias = texto[-9000:] if len(texto) > 9000 else texto
-        referencias_truncadas = len(texto) > 9000
+        secao_ref_exata = texto[-15000:].strip() if len(texto) > 15000 else texto.strip()
+        caracteres_ref_exatos = len(secao_ref_exata)
+        bloco_referencias = secao_ref_exata[:30000]
+        referencias_truncadas = len(secao_ref_exata) > 30000
         corpo_completo = texto[:65000]
         bloco_gramatica_cruzamento = (
             f"--- TEXTO DO ARTIGO ---\n{corpo_completo}\n\n"
-            f"--- TRECHO FINAL (REFERÊNCIAS) ---\n{texto[-22000:] if len(texto) > 22000 else texto}"
+            f"--- TRECHO FINAL (REFERÊNCIAS) ---\n{secao_ref_exata[:25000]}"
         )
 
     return {
         "maquetacao": bloco_maquetacao,
         "gramatica": bloco_gramatica_cruzamento,
         "referencias": bloco_referencias,
+        "caracteres_ref_exatos": caracteres_ref_exatos,
         "referencias_encontradas": idx_ref != -1,
         "referencias_truncadas": referencias_truncadas,
     }
@@ -285,7 +305,7 @@ def verificar_url_http(url: str) -> str:
             return f"URL '{url_limpa}': falha de conexão ({exc.__class__.__name__}) — não prova inexistência."
 
 
-def auditar_links_referencias(bloco_referencias: str, max_itens: int = 18) -> str:
+def auditar_links_referencias(bloco_referencias: str, max_itens: int = 35) -> str:
     """Extrai DOIs e URLs das entradas de referência e verifica via HTTP/Crossref."""
     linhas = [ln.strip() for ln in bloco_referencias.split("\n") if ln.strip()]
     entradas = [
@@ -327,7 +347,7 @@ def auditar_links_referencias(bloco_referencias: str, max_itens: int = 18) -> st
             if u_clean not in urls_unicas:
                 urls_unicas.append(u_clean)
 
-        trecho_ref = entrada[:90] + ("..." if len(entrada) > 90 else "")
+        trecho_ref = entrada[:95] + ("..." if len(entrada) > 95 else "")
         detalhes = []
         for d_clean in dois_unicos:
             detalhes.append(verificar_doi_crossref(d_clean))
@@ -345,6 +365,7 @@ def auditar_links_referencias(bloco_referencias: str, max_itens: int = 18) -> st
 _PADRAO_MARCADORES_VERMELHOS = re.compile(
     r"(\[Inconsistência / indício suspeito\]|"
     r"\[Não confirmável sem consulta externa\]|"
+    r"\[Problema / alerta\]|"
     r"NÃO encontrado no Crossref \(HTTP 404\)|"
     r"formato inválido|"
     r"falha de conexão \([^)]+\)[^.\n]*|"
@@ -437,60 +458,24 @@ def tempo_restante_cooldown() -> int:
     return max(0, restante)
 
 
-def exibir_contador_espera(segundos: int, contexto: str = ""):
-    """Exibe contador regressivo visual na tela para evitar cliques antes do tempo de espera."""
-    placeholder = st.empty()
-    for seg in range(segundos, 0, -1):
-        prefixo = f"{contexto} " if contexto else ""
-        placeholder.warning(
-            f"⏳ {prefixo}Aguarde **{seg}s** antes de enviar nova requisição (proteção contra ERRO_COTA 429)."
-        )
-        time.sleep(1)
-    placeholder.success("✅ Tempo de espera concluído. Já pode executar novamente.")
-
-
-def realizar_analise(prompt: str, api_key: str, tentativas: int = 2) -> str:
-    """Executa a análise registrando timestamp de cooldown e tratando erro 429."""
+def realizar_analise(prompt: str, api_key: str, modelo_nome: str) -> str:
+    """Executa uma única chamada direta ao modelo escolhido."""
     st.session_state["ultimo_uso_api"] = time.time()
     genai.configure(api_key=api_key)
     try:
-        modelos_validos = [
-            m.name
-            for m in genai.list_models()
-            if "generateContent" in m.supported_generation_methods
-        ]
-        if not modelos_validos:
-            return "❌ Erro: Nenhum modelo compatível com generateContent encontrado para esta chave."
-
-        nome_modelo = next(
-            (m for m in modelos_validos if "gemini-1.5-flash" in m), modelos_validos[0]
-        )
-        model = genai.GenerativeModel(nome_modelo)
+        model = genai.GenerativeModel(modelo_nome)
+        response = model.generate_content(prompt)
+        st.session_state["ultimo_uso_api"] = time.time()
+        return response.text or "⚠️ O modelo retornou uma resposta vazia."
     except Exception as e:
-        return f"❌ Erro ao inicializar modelo Gemini: {str(e)}"
-
-    for tentativa in range(1, tentativas + 1):
-        try:
-            response = model.generate_content(prompt)
-            st.session_state["ultimo_uso_api"] = time.time()
-            return response.text or "⚠️ O modelo retornou uma resposta vazia."
-        except Exception as e:
-            erro_str = str(e)
-            st.session_state["ultimo_uso_api"] = time.time()
-            if "429" in erro_str or "ResourceExhausted" in erro_str:
-                if tentativa < tentativas:
-                    exibir_contador_espera(
-                        TEMPO_ESPERA_API,
-                        contexto="Limite de cota (429) atingido. Nova tentativa automática em:",
-                    )
-                    continue
-                return (
-                    "⚠️ **ERRO_COTA (429):** Limite de requisições ou tokens por minuto da API gratuita "
-                    f"atingido. Aguarde {TEMPO_ESPERA_API}s antes de clicar novamente."
-                )
-            return f"❌ Erro na API: {erro_str}"
-
-    return "⚠️ Não foi possível concluir a análise após novas tentativas."
+        erro_str = str(e)
+        st.session_state["ultimo_uso_api"] = time.time()
+        if "429" in erro_str or "ResourceExhausted" in erro_str:
+            return (
+                f"⚠️ **ERRO_COTA (429)** no modelo `{modelo_nome}`: limite de requisições/tokens "
+                f"ou cota gratuita atingido. Aguarde ~60s ou teste outro modelo na barra lateral."
+            )
+        return f"❌ Erro na API ({modelo_nome}): {erro_str}"
 
 
 # --- 5. INTERFACE ---
@@ -499,11 +484,22 @@ with st.sidebar:
     api_key_input = st.text_input("🔑 API Key:", type="password")
     api_key = api_key_input if api_key_input else st.secrets.get("GEMINI_API_KEY", "")
 
+    modelo_escolhido = st.selectbox(
+        "🤖 Modelo Gemini:",
+        options=[
+            "gemini-2.5-flash",
+            "gemini-2.0-flash",
+            "gemini-2.0-flash-lite",
+            "gemini-1.5-flash",
+        ],
+        index=0,
+    )
+
     restante_sidebar = tempo_restante_cooldown()
     if restante_sidebar > 0:
-        st.warning(f"⏳ Intervalo de segurança: aguarde ~{restante_sidebar}s antes da próxima análise.")
+        st.warning(f"⏳ Aguarde ~{restante_sidebar}s antes da próxima chamada.")
     else:
-        st.caption(f"🟢 API pronta (intervalo recomendado: {TEMPO_ESPERA_API}s entre chamadas).")
+        st.caption(f"🟢 Pronta (aguarde ~{TEMPO_ESPERA_API}s entre chamadas).")
 
     if st.button("🧹 Limpar Sessão"):
         st.session_state.clear()
@@ -530,7 +526,7 @@ if artigo_file:
             )
             if not blocos["referencias_encontradas"]:
                 st.caption(
-                    "ℹ️ Cabeçalho 'Referências' não identificado explicitamente; "
+                    "ℹ️ Cabeçalho isolado de 'Referências' não identificado explicitamente; "
                     "usando o trecho final do documento."
                 )
         except Exception as e:
@@ -546,7 +542,7 @@ if artigo_file:
         if st.button("Executar Análise de Forma"):
             restante = tempo_restante_cooldown()
             if restante > 0:
-                exibir_contador_espera(restante, contexto="Intervalo entre requisições ativo.")
+                st.warning(f"⏳ Aguarde **{restante}s** antes de enviar nova requisição.")
                 st.stop()
             with st.spinner("Conferindo normas, tipologia e ilustrações..."):
                 prompt = (
@@ -560,7 +556,7 @@ if artigo_file:
                     "Não invente ausência de elementos presentes no texto abaixo.\n"
                     f"\n{blocos['maquetacao']}"
                 )
-                res = realizar_analise(prompt, api_key)
+                res = realizar_analise(prompt, api_key, modelo_escolhido)
                 st.markdown(aplicar_marcacao_vermelha_markdown(res), unsafe_allow_html=True)
                 st.download_button(
                     "📥 Baixar Relatório",
@@ -573,7 +569,7 @@ if artigo_file:
         if st.button("Executar Revisão e Cruzamento"):
             restante = tempo_restante_cooldown()
             if restante > 0:
-                exibir_contador_espera(restante, contexto="Intervalo entre requisições ativo.")
+                st.warning(f"⏳ Aguarde **{restante}s** antes de enviar nova requisição.")
                 st.stop()
             with st.spinner("Analisando gramática e cruzando referências..."):
                 prompt = (
@@ -584,7 +580,7 @@ if artigo_file:
                     "3. GRAMÁTICA E ESTILO: aponte eventuais desvios no idioma do artigo.\n"
                     f"\n{blocos['gramatica']}"
                 )
-                res = realizar_analise(prompt, api_key)
+                res = realizar_analise(prompt, api_key, modelo_escolhido)
                 st.markdown(aplicar_marcacao_vermelha_markdown(res), unsafe_allow_html=True)
                 st.download_button(
                     "📥 Baixar Relatório",
@@ -593,10 +589,15 @@ if artigo_file:
                 )
 
     with tab3:
-        st.subheader("Auditoria de Referências (Somente Seção de Referências)")
+        st.subheader("Auditoria de Referências (Apenas Itens com Problemas)")
+        st.info(
+            f"📏 Tamanho detectado na seção de Referências: **{blocos['caracteres_ref_exatos']:,}** caracteres "
+            f"(lote integral sem redução de tamanho, limitado apenas a 30.000 chars de segurança)."
+        )
+
         if blocos["referencias_truncadas"]:
-            st.info(
-                "ℹ️ A seção de Referências excedeu 9.000 caracteres; este lote analisa os primeiros 9.000 caracteres para economizar cota."
+            st.warning(
+                "⚠️ A seção ultrapassou 30.000 caracteres; este lote analisa os primeiros 30.000 caracteres."
             )
 
         restante_tab3 = tempo_restante_cooldown()
@@ -608,31 +609,30 @@ if artigo_file:
         if st.button("Auditar Referências"):
             restante = tempo_restante_cooldown()
             if restante > 0:
-                exibir_contador_espera(restante, contexto="Proteção de cota ativa.")
+                st.warning(f"⏳ Aguarde **{restante}s** antes de enviar nova requisição.")
                 st.stop()
 
             data_hoje = datetime.now().strftime("%d/%m/%Y")
-            with st.spinner("Verificando DOIs/URLs e auditando a seção de Referências..."):
+            with st.spinner("Verificando DOIs/URLs e apontando apenas referências com problemas..."):
                 diagnostico_links = auditar_links_referencias(
-                    blocos["referencias"], max_itens=18
+                    blocos["referencias"], max_itens=35
                 )
                 prompt = (
                     f"Bibliotecário UFSC / Encontros Bibli (sem nomes inventados). Data atual: {data_hoje}.\n"
-                    "ESCOPO: Audite APENAS as referências abaixo. NÃO reescreva, numere, reordene ou altere o texto original.\n"
+                    "ESCOPO: Audite o lote integral de Referências abaixo, mas RETORNE APENAS as referências que tenham algum problema ou alerta. "
+                    "NÃO liste nem comente as referências que estiverem corretas/sem problemas.\n"
+                    "PROIBIÇÃO: NÃO reescreva, numere, reordene ou altere o texto original das referências.\n"
                     f"REGRAS: Datas <= {data_hoje} não são futuras (acesso deve ser >= publicação, salvo ahead of print). "
-                    "Falha de rede/timeout isolada não prova inexistência nem invenção; use o diagnóstico HTTP/Crossref abaixo como evidência.\n\n"
-                    "Para CADA referência, informe objetivamente:\n"
-                    "1. Título/veículo (coerência e comparação com Crossref, se houver).\n"
-                    "2. DOI (formato e status Crossref).\n"
-                    "3. URL (domínio e status HTTP).\n"
-                    "4. Local/editora/publicação.\n"
-                    "5. Livro/capítulo ou Legislação (se aplicável).\n"
-                    "6. Status: [Consistência aparente], [Inconsistência / indício suspeito] ou [Não confirmável sem consulta externa].\n\n"
-                    "Ao final: RESUMO GERAL (contagem por status e principais alertas).\n"
+                    "Falha de rede/timeout isolada NÃO prova inexistência nem invenção; use o diagnóstico HTTP/Crossref abaixo como evidência.\n\n"
+                    "Para CADA referência com problema, informe de forma curta e objetiva:\n"
+                    "- Referência (trecho inicial/autoria para identificar).\n"
+                    "- Onde está o problema: [Inconsistência / indício suspeito] ou [Não confirmável sem consulta externa] — aponte o campo exato "
+                    "(título/veículo, DOI, URL, local/editora/ano, livro/capítulo, legislação, cronologia ou indício de obra/veículo inexistente/fictício).\n\n"
+                    "Ao final, escreva apenas um RESUMO CURTO com a quantidade de referências com problema e os principais alertas.\n"
                     f"\n--- DIAGNÓSTICO REDE/CROSSREF ---\n{diagnostico_links}\n"
                     f"\n--- REFERÊNCIAS ---\n{blocos['referencias']}"
                 )
-                res = realizar_analise(prompt, api_key)
+                res = realizar_analise(prompt, api_key, modelo_escolhido)
                 st.markdown(aplicar_marcacao_vermelha_markdown(res), unsafe_allow_html=True)
                 st.download_button(
                     "📥 Baixar Relatório",
