@@ -12,6 +12,7 @@ from docx.shared import RGBColor
 
 COR_VERMELHA_HEX = "#c62828"
 COR_VERMELHA_RGB = RGBColor(0xC6, 0x28, 0x28)
+TEMPO_ESPERA_API = 60  # segundos recomendados entre requisições no plano gratuito
 
 # --- 1. CONFIGURAÇÃO DA PÁGINA ---
 st.set_page_config(
@@ -158,10 +159,10 @@ def extrair_contexto_ilustracoes(texto: str) -> str:
 
 
 def preparar_blocos_texto(texto: str) -> dict:
-    """Monta trechos direcionados para cada aba, mantendo Referências isoladas."""
+    """Monta trechos direcionados para cada aba, mantendo apenas blocos['referencias'] em 9.000 chars."""
     idx_ref = localizar_indice_referencias(texto)
 
-    abertura = texto[:10000]
+    abertura = texto[:12000]
     ilustracoes = extrair_contexto_ilustracoes(texto)
     bloco_maquetacao = (
         f"--- ABERTURA E METADADOS DO ARTIGO ---\n{abertura}\n\n"
@@ -170,19 +171,21 @@ def preparar_blocos_texto(texto: str) -> dict:
     )
 
     if idx_ref != -1:
-        # Apenas a seção de Referências (sem o corpo do artigo)
-        bloco_referencias = texto[idx_ref : idx_ref + 16000]
-        corpo_completo = texto[:idx_ref][:50000]
+        trecho_ref_completo = texto[idx_ref:]
+        bloco_referencias = trecho_ref_completo[:9000]
+        referencias_truncadas = len(trecho_ref_completo) > 9000
+        corpo_completo = texto[:idx_ref][:65000]
         bloco_gramatica_cruzamento = (
-            f"--- CORPO DO ARTIGO (ATÉ AS REFERÊNCIAS) ---\n{corpo_completo}\n\n"
-            f"--- LISTA DE REFERÊNCIAS ---\n{bloco_referencias}"
+            f"--- CORPO COMPLETO DO ARTIGO (ATÉ AS REFERÊNCIAS) ---\n{corpo_completo}\n\n"
+            f"--- LISTA COMPLETA DE REFERÊNCIAS ---\n{trecho_ref_completo[:25000]}"
         )
     else:
-        bloco_referencias = texto[-14000:] if len(texto) > 14000 else texto
-        corpo_completo = texto[:50000]
+        bloco_referencias = texto[-9000:] if len(texto) > 9000 else texto
+        referencias_truncadas = len(texto) > 9000
+        corpo_completo = texto[:65000]
         bloco_gramatica_cruzamento = (
             f"--- TEXTO DO ARTIGO ---\n{corpo_completo}\n\n"
-            f"--- TRECHO FINAL ---\n{bloco_referencias}"
+            f"--- TRECHO FINAL (REFERÊNCIAS) ---\n{texto[-22000:] if len(texto) > 22000 else texto}"
         )
 
     return {
@@ -190,6 +193,7 @@ def preparar_blocos_texto(texto: str) -> dict:
         "gramatica": bloco_gramatica_cruzamento,
         "referencias": bloco_referencias,
         "referencias_encontradas": idx_ref != -1,
+        "referencias_truncadas": referencias_truncadas,
     }
 
 
@@ -205,7 +209,7 @@ def verificar_doi_crossref(doi: str) -> str:
         r"^https?://(?:dx\.)?doi\.org/", "", doi_limpo, flags=re.IGNORECASE
     ).strip()
     if not re.match(r"^10\.\d{4,9}/[-._;()/:A-Za-z0-9]+$", doi_limpo):
-        return f"DOI '{doi_limpo}': formato sintático inválido."
+        return f"DOI '{doi_limpo}': formato inválido."
 
     url_api = f"https://api.crossref.org/works/{quote(doi_limpo, safe='')}"
     for tentativa in range(2):
@@ -222,24 +226,22 @@ def verificar_doi_crossref(doi: str) -> str:
                     if partes_data and partes_data[0]:
                         ano_api = str(partes_data[0][0])
                         break
-                extra = f" | Periódico/Obra: {container}" if container else ""
+                extra = f" | Veículo: {container}" if container else ""
                 ano_txt = f" | Ano: {ano_api}" if ano_api else ""
                 return (
                     f"DOI '{doi_limpo}': ENCONTRADO no Crossref -> "
-                    f"Título registrado: '{titulo_api}'{extra}{ano_txt}"
+                    f"Título: '{titulo_api}'{extra}{ano_txt}"
                 )
             if resp.status_code == 404:
                 return f"DOI '{doi_limpo}': NÃO encontrado no Crossref (HTTP 404)."
-            return (
-                f"DOI '{doi_limpo}': resposta inesperada do Crossref (HTTP {resp.status_code})."
-            )
+            return f"DOI '{doi_limpo}': Crossref HTTP {resp.status_code}."
         except requests.RequestException as exc:
             if tentativa == 0:
                 time.sleep(1.5)
                 continue
             return (
-                f"DOI '{doi_limpo}': falha temporária/rede na consulta "
-                f"({exc.__class__.__name__}) — não conclusivo sobre existência."
+                f"DOI '{doi_limpo}': falha temporária/rede ({exc.__class__.__name__}) — "
+                f"não conclusivo sobre existência."
             )
 
 
@@ -260,12 +262,10 @@ def verificar_url_http(url: str) -> str:
                     stream=True,
                 )
             final_url = resp.url
-            redirecionou = (
-                f" -> redirecionou para {final_url}" if final_url != url_limpa else ""
-            )
+            redirecionou = f" -> {final_url}" if final_url != url_limpa else ""
             if 200 <= resp.status_code < 400:
                 return f"URL '{url_limpa}': ACESSÍVEL (HTTP {resp.status_code}){redirecionou}."
-            return f"URL '{url_limpa}': retornou HTTP {resp.status_code}{redirecionou}."
+            return f"URL '{url_limpa}': HTTP {resp.status_code}{redirecionou}."
         except requests.exceptions.SSLError:
             try:
                 resp = requests.get(
@@ -275,27 +275,18 @@ def verificar_url_http(url: str) -> str:
                     allow_redirects=True,
                     verify=False,
                 )
-                return (
-                    f"URL '{url_limpa}': acessível apenas sem verificação SSL "
-                    f"(HTTP {resp.status_code})."
-                )
+                return f"URL '{url_limpa}': acessível sem SSL (HTTP {resp.status_code})."
             except requests.RequestException as exc2:
-                return (
-                    f"URL '{url_limpa}': erro SSL/rede ({exc2.__class__.__name__}) — "
-                    f"pode refletir bloqueio ou servidor antigo."
-                )
+                return f"URL '{url_limpa}': erro SSL/rede ({exc2.__class__.__name__}) — não prova inexistência."
         except requests.RequestException as exc:
             if tentativa == 0:
                 time.sleep(1.5)
                 continue
-            return (
-                f"URL '{url_limpa}': falha de conexão ({exc.__class__.__name__}) — "
-                f"pode ser timeout/bloqueio de rede/servidor antigo, não prova inexistência."
-            )
+            return f"URL '{url_limpa}': falha de conexão ({exc.__class__.__name__}) — não prova inexistência."
 
 
-def auditar_links_referencias(bloco_referencias: str, max_itens: int = 25) -> str:
-    """Extrai DOIs e URLs das linhas/entradas de referência e verifica via HTTP/Crossref."""
+def auditar_links_referencias(bloco_referencias: str, max_itens: int = 18) -> str:
+    """Extrai DOIs e URLs das entradas de referência e verifica via HTTP/Crossref."""
     linhas = [ln.strip() for ln in bloco_referencias.split("\n") if ln.strip()]
     entradas = [
         ln
@@ -306,7 +297,7 @@ def auditar_links_referencias(bloco_referencias: str, max_itens: int = 25) -> st
     ][:max_itens]
 
     if not entradas:
-        return "Nenhum DOI ou URL detectado automaticamente nas referências."
+        return "Nenhum DOI ou URL detectado."
 
     relatorio_linhas = []
     for idx, entrada in enumerate(entradas, start=1):
@@ -336,7 +327,7 @@ def auditar_links_referencias(bloco_referencias: str, max_itens: int = 25) -> st
             if u_clean not in urls_unicas:
                 urls_unicas.append(u_clean)
 
-        trecho_ref = entrada[:110] + ("..." if len(entrada) > 110 else "")
+        trecho_ref = entrada[:90] + ("..." if len(entrada) > 90 else "")
         detalhes = []
         for d_clean in dois_unicos:
             detalhes.append(verificar_doi_crossref(d_clean))
@@ -345,25 +336,21 @@ def auditar_links_referencias(bloco_referencias: str, max_itens: int = 25) -> st
 
         if detalhes:
             relatorio_linhas.append(
-                f"- Referência [{idx}] ({trecho_ref}): " + " | ".join(detalhes)
+                f"- Ref [{idx}] ({trecho_ref}): " + " | ".join(detalhes)
             )
 
-    return (
-        "\n".join(relatorio_linhas)
-        if relatorio_linhas
-        else "Nenhum DOI ou URL verificável encontrado."
-    )
+    return "\n".join(relatorio_linhas) if relatorio_linhas else "Nenhum DOI ou URL verificável."
 
 
 _PADRAO_MARCADORES_VERMELHOS = re.compile(
     r"(\[Inconsistência / indício suspeito\]|"
     r"\[Não confirmável sem consulta externa\]|"
     r"NÃO encontrado no Crossref \(HTTP 404\)|"
-    r"formato sintático inválido|"
+    r"formato inválido|"
     r"falha de conexão \([^)]+\)[^.\n]*|"
     r"falha temporária/rede[^.\n]*|"
     r"erro SSL/rede[^.\n]*|"
-    r"retornou HTTP (?:4\d\d|5\d\d)[^.\n]*)",
+    r"HTTP (?:4\d\d|5\d\d)[^.\n]*)",
     re.IGNORECASE,
 )
 
@@ -443,8 +430,28 @@ def gerar_docx(conteudo: str, titulo: str) -> BytesIO:
     return buf
 
 
-def realizar_analise(prompt: str, api_key: str, tentativas: int = 3) -> str:
-    """Executa a análise com retentativa automática em caso de erro 429 (cota por minuto)."""
+def tempo_restante_cooldown() -> int:
+    """Retorna quantos segundos ainda faltam para liberar uma nova requisição à API."""
+    ultimo = st.session_state.get("ultimo_uso_api", 0.0)
+    restante = int(TEMPO_ESPERA_API - (time.time() - ultimo))
+    return max(0, restante)
+
+
+def exibir_contador_espera(segundos: int, contexto: str = ""):
+    """Exibe contador regressivo visual na tela para evitar cliques antes do tempo de espera."""
+    placeholder = st.empty()
+    for seg in range(segundos, 0, -1):
+        prefixo = f"{contexto} " if contexto else ""
+        placeholder.warning(
+            f"⏳ {prefixo}Aguarde **{seg}s** antes de enviar nova requisição (proteção contra ERRO_COTA 429)."
+        )
+        time.sleep(1)
+    placeholder.success("✅ Tempo de espera concluído. Já pode executar novamente.")
+
+
+def realizar_analise(prompt: str, api_key: str, tentativas: int = 2) -> str:
+    """Executa a análise registrando timestamp de cooldown e tratando erro 429."""
+    st.session_state["ultimo_uso_api"] = time.time()
     genai.configure(api_key=api_key)
     try:
         modelos_validos = [
@@ -465,16 +472,21 @@ def realizar_analise(prompt: str, api_key: str, tentativas: int = 3) -> str:
     for tentativa in range(1, tentativas + 1):
         try:
             response = model.generate_content(prompt)
+            st.session_state["ultimo_uso_api"] = time.time()
             return response.text or "⚠️ O modelo retornou uma resposta vazia."
         except Exception as e:
             erro_str = str(e)
+            st.session_state["ultimo_uso_api"] = time.time()
             if "429" in erro_str or "ResourceExhausted" in erro_str:
                 if tentativa < tentativas:
-                    time.sleep(30 * tentativa)
+                    exibir_contador_espera(
+                        TEMPO_ESPERA_API,
+                        contexto="Limite de cota (429) atingido. Nova tentativa automática em:",
+                    )
                     continue
                 return (
                     "⚠️ **ERRO_COTA (429):** Limite de requisições ou tokens por minuto da API gratuita "
-                    "atingido. Aguarde cerca de 60 segundos antes de clicar novamente."
+                    f"atingido. Aguarde {TEMPO_ESPERA_API}s antes de clicar novamente."
                 )
             return f"❌ Erro na API: {erro_str}"
 
@@ -486,7 +498,13 @@ with st.sidebar:
     st.header("Configuração")
     api_key_input = st.text_input("🔑 API Key:", type="password")
     api_key = api_key_input if api_key_input else st.secrets.get("GEMINI_API_KEY", "")
-    st.caption("💡 Dica: no plano gratuito, aguarde ~30–60s entre uma aba e outra para evitar erro 429.")
+
+    restante_sidebar = tempo_restante_cooldown()
+    if restante_sidebar > 0:
+        st.warning(f"⏳ Intervalo de segurança: aguarde ~{restante_sidebar}s antes da próxima análise.")
+    else:
+        st.caption(f"🟢 API pronta (intervalo recomendado: {TEMPO_ESPERA_API}s entre chamadas).")
+
     if st.button("🧹 Limpar Sessão"):
         st.session_state.clear()
         st.rerun()
@@ -513,7 +531,7 @@ if artigo_file:
             if not blocos["referencias_encontradas"]:
                 st.caption(
                     "ℹ️ Cabeçalho 'Referências' não identificado explicitamente; "
-                    "usando o trecho final do documento para referências/cruzamento."
+                    "usando o trecho final do documento."
                 )
         except Exception as e:
             st.error(f"Erro ao processar DOCX: {e}")
@@ -526,16 +544,20 @@ if artigo_file:
     with tab1:
         st.subheader("Análise de Maquetação e Identidade Visual")
         if st.button("Executar Análise de Forma"):
+            restante = tempo_restante_cooldown()
+            if restante > 0:
+                exibir_contador_espera(restante, contexto="Intervalo entre requisições ativo.")
+                st.stop()
             with st.spinner("Conferindo normas, tipologia e ilustrações..."):
                 prompt = (
-                    "Aja como Editor de Layout da Revista Encontros Bibli. Dirija-se à equipe editorial de forma objetiva e direta, "
-                    "sem usar nomes pessoais fictícios ou inventados. Analise conforme o Tutorial 10/04/2025:\n\n"
-                    "1. TIPOLOGIA (Cabeçalho 1ª pág / início): Verificar se consta explicitamente Artigo original, Artigo de dados, Ensaio ou Estudo de casos (traduzido se EN/ES).\n"
-                    "2. FORMATO CORPO: Lembrar requisitos de texto justificado, recuo 1,25cm e espaçamento 1,5 (informando o que não é visível em texto puro).\n"
-                    "3. ILUSTRAÇÕES (Tabelas, Quadros e Figuras): Analise o bloco de ocorrências extraídas do artigo inteiro. Verifique cada Figura, Tabela ou Quadro encontrado: se foi chamado no texto antes de aparecer, se tem Título ACIMA e Fonte ABAIXO.\n"
-                    "4. TÍTULOS: PT/idioma principal (Arial Black 16, MAIÚSCULO), EN (Arial 10, minúsculo, Negrito).\n"
-                    "5. METADADOS: Remover 'uso exclusivo'. Palavras-chave separadas por PONTO (.).\n\n"
-                    "REGRA DE RIGOR: Não invente ausência de elementos se eles estiverem presentes no bloco abaixo.\n"
+                    "Aja como Editor de Layout da Revista Encontros Bibli (sem nomes pessoais inventados). "
+                    "Analise conforme o Tutorial 10/04/2025:\n"
+                    "1. TIPOLOGIA (início): verificar Artigo original, Artigo de dados, Ensaio ou Estudo de casos (traduzido se EN/ES).\n"
+                    "2. FORMATO CORPO: lembrar texto justificado, recuo 1,25cm e espaçamento 1,5 (indicando o que não é visível em texto puro).\n"
+                    "3. ILUSTRAÇÕES (Tabelas, Quadros e Figuras): verificar chamada no texto antes de aparecer, Título ACIMA e Fonte ABAIXO.\n"
+                    "4. TÍTULOS: principal (Arial Black 16, MAIÚSCULO), EN (Arial 10, minúsculo, Negrito).\n"
+                    "5. METADADOS: remover 'uso exclusivo'; palavras-chave separadas por PONTO (.).\n"
+                    "Não invente ausência de elementos presentes no texto abaixo.\n"
                     f"\n{blocos['maquetacao']}"
                 )
                 res = realizar_analise(prompt, api_key)
@@ -549,15 +571,17 @@ if artigo_file:
     with tab2:
         st.subheader("Revisão Linguística e Cruzamento de Citações")
         if st.button("Executar Revisão e Cruzamento"):
+            restante = tempo_restante_cooldown()
+            if restante > 0:
+                exibir_contador_espera(restante, contexto="Intervalo entre requisições ativo.")
+                st.stop()
             with st.spinner("Analisando gramática e cruzando referências..."):
                 prompt = (
-                    "Aja como revisor acadêmico da Encontros Bibli. Dirija-se à equipe editorial e aos autores de forma objetiva, "
-                    "sem usar nomes pessoais fictícios ou inventados. Analise NBR 10520 e Gramática no idioma do manuscrito:\n"
-                    "1. CITAÇÕES LONGAS E CURTAS: Citações com mais de 3 linhas exigem recuo 4cm, Arial 10, sem aspas; 'et al.' em itálico. Se não houver citações longas no texto fornecido, declare isso explicitamente sem inventar problemas.\n"
-                    "2. CRUZAMENTO CRÍTICO (TEXTO x REFERÊNCIAS): Leia TODO o corpo do texto enviado (incluindo citações narrativas como 'Autor y Autor (Ano)' e entre parênteses '(Autor, Ano)') e compare com a lista completa de referências:\n"
-                    "   - Liste autores citados no corpo do texto que estão AUSENTES nas referências.\n"
-                    "   - Liste referências que realmente NÃO aparecem em nenhum ponto do corpo do texto enviado (releia o texto inteiro antes de afirmar que uma obra não foi citada).\n"
-                    "3. GRAMÁTICA E ESTILO: Aponte eventuais desvios gramaticais ou de clareza no idioma do artigo.\n"
+                    "Aja como revisor acadêmico da Encontros Bibli (sem nomes pessoais inventados). "
+                    "Analise NBR 10520 e Gramática no idioma do manuscrito:\n"
+                    "1. CITAÇÕES: >3 linhas exigem recuo 4cm, Arial 10, sem aspas; 'et al.' em itálico.\n"
+                    "2. CRUZAMENTO (TEXTO x REFERÊNCIAS): liste autores citados no corpo ausentes nas referências e referências não citadas no corpo.\n"
+                    "3. GRAMÁTICA E ESTILO: aponte eventuais desvios no idioma do artigo.\n"
                     f"\n{blocos['gramatica']}"
                 )
                 res = realizar_analise(prompt, api_key)
@@ -570,38 +594,43 @@ if artigo_file:
 
     with tab3:
         st.subheader("Auditoria de Referências (Somente Seção de Referências)")
+        if blocos["referencias_truncadas"]:
+            st.info(
+                "ℹ️ A seção de Referências excedeu 9.000 caracteres; este lote analisa os primeiros 9.000 caracteres para economizar cota."
+            )
+
+        restante_tab3 = tempo_restante_cooldown()
+        if restante_tab3 > 0:
+            st.warning(
+                f"⏳ Aguarde **{restante_tab3}s** antes de clicar em Auditar Referências."
+            )
+
         if st.button("Auditar Referências"):
+            restante = tempo_restante_cooldown()
+            if restante > 0:
+                exibir_contador_espera(restante, contexto="Proteção de cota ativa.")
+                st.stop()
+
             data_hoje = datetime.now().strftime("%d/%m/%Y")
-            with st.spinner("Verificando DOIs/URLs e auditando apenas a seção de Referências..."):
+            with st.spinner("Verificando DOIs/URLs e auditando a seção de Referências..."):
                 diagnostico_links = auditar_links_referencias(
-                    blocos["referencias"], max_itens=25
+                    blocos["referencias"], max_itens=18
                 )
                 prompt = (
-                    "Aja como Bibliotecário da UFSC em atuação na Encontros Bibli, sem usar nomes pessoais fictícios ou inventados. "
-                    f"DATA DE REFERÊNCIA ATUAL: {data_hoje}. Qualquer data de publicação ou acesso igual ou anterior a {data_hoje} NÃO é data futura.\n\n"
-                    "ESCOPO RESTRITO: Analise EXCLUSIVAMENTE o bloco da seção de Referências fornecido abaixo. "
-                    "NÃO analise o corpo do artigo, introdução, metodologia ou resultados.\n\n"
-                    "PROIBIÇÃO ABSOLUTA DE MODIFICAÇÃO: NÃO reescreva, NÃO corrija, NÃO numere, NÃO reordene e NÃO altere o texto original das referências. "
-                    "Sua função é APENAS auditar e apontar conformidades, inconformidades normativas (NBR 6023 e regras da revista) e indícios de inconsistência ou possível invenção/alucinação.\n\n"
-                    "REGRA DE DATAS E CRONOLOGIA: Uma obra só pode ser acessada após ou no momento de sua publicação (ou publicação antecipada/ahead of print/online first). "
-                    "Apenas sinalize inconsistência cronológica se houver data posterior a " + data_hoje + " ou se a data de acesso for anterior à data de publicação sem explicação plausível.\n\n"
-                    "REGRA SOBRE FALHAS DE REDE (ConnectTimeout / ConnectionError / SSLError / bloqueio): "
-                    "Servidores institucionais antigos, repositórios ou periódicos acadêmicos frequentemente apresentam timeout, recusa de conexão ou bloqueio a requisições automatizadas. "
-                    "Uma falha de conexão isolada NÃO prova que a obra não existe nem que foi inventada por IA. "
-                    "Quando o restante da referência (autor, título, veículo/editora, ano e domínio) for coerente e a única limitação for falha de conexão/timeout, NÃO classifique automaticamente como invenção — prefira [Não confirmável sem consulta externa] ou [Consistência aparente] com ressalva de falha de rede/timeout. "
-                    "Reserve indício forte de invenção/alucinação para casos com contradição concreta (ex.: DOI inexistente no Crossref com título/ano incompatíveis, URL/domínio artificial ou incongruência evidente na referência).\n\n"
-                    "USE O DIAGNÓSTICO AUTOMÁTICO DE REDE/CROSSREF FORNECIDO ABAIXO COMO EVIDÊNCIA OBJETIVA para DOI e URL.\n\n"
-                    "Para CADA referência da lista, avalie de forma objetiva:\n"
-                    "1. Título da obra / periódico: coerência do título, veículo e comparação com o título retornado pelo Crossref (quando disponível).\n"
-                    "2. DOI: validade sintática, correspondência com a obra e resultado da consulta Crossref.\n"
-                    "3. URL: coerência do domínio/caminho e resultado do teste HTTP (lembrando que timeout/erro de conexão não comprova inexistência).\n"
-                    "4. Local / veículo de publicação: compatibilidade de revista, editora, cidade ou base com a obra.\n"
-                    "5. Livro / capítulo de livro: se houver livro ou capítulo, coerência da obra maior, autoria/organização, paginação e publicação.\n"
-                    "6. Legislação / leis: se houver lei, decreto ou norma jurídica, consistência da identificação e indícios de inconsistência ou invenção.\n"
-                    "7. Status de credibilidade: classifique como [Consistência aparente], [Inconsistência / indício suspeito] ou [Não confirmável sem consulta externa].\n\n"
-                    "Ao final, apresente um RESUMO GERAL com a contagem de itens por status e os principais alertas encontrados.\n"
-                    f"\n--- DIAGNÓSTICO AUTOMÁTICO DE DOIS E URLS ---\n{diagnostico_links}\n"
-                    f"\n--- SEÇÃO DE REFERÊNCIAS ---\n{blocos['referencias']}"
+                    f"Bibliotecário UFSC / Encontros Bibli (sem nomes inventados). Data atual: {data_hoje}.\n"
+                    "ESCOPO: Audite APENAS as referências abaixo. NÃO reescreva, numere, reordene ou altere o texto original.\n"
+                    f"REGRAS: Datas <= {data_hoje} não são futuras (acesso deve ser >= publicação, salvo ahead of print). "
+                    "Falha de rede/timeout isolada não prova inexistência nem invenção; use o diagnóstico HTTP/Crossref abaixo como evidência.\n\n"
+                    "Para CADA referência, informe objetivamente:\n"
+                    "1. Título/veículo (coerência e comparação com Crossref, se houver).\n"
+                    "2. DOI (formato e status Crossref).\n"
+                    "3. URL (domínio e status HTTP).\n"
+                    "4. Local/editora/publicação.\n"
+                    "5. Livro/capítulo ou Legislação (se aplicável).\n"
+                    "6. Status: [Consistência aparente], [Inconsistência / indício suspeito] ou [Não confirmável sem consulta externa].\n\n"
+                    "Ao final: RESUMO GERAL (contagem por status e principais alertas).\n"
+                    f"\n--- DIAGNÓSTICO REDE/CROSSREF ---\n{diagnostico_links}\n"
+                    f"\n--- REFERÊNCIAS ---\n{blocos['referencias']}"
                 )
                 res = realizar_analise(prompt, api_key)
                 st.markdown(aplicar_marcacao_vermelha_markdown(res), unsafe_allow_html=True)
